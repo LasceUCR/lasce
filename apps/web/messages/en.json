@@ -2049,12 +2049,27 @@
       "timeRange": "Interval: {start} – {end} UTC",
       "guide": {
         "title": "How to read this chart",
-        "verticalTitle": "Vertical axis: solar flux",
-        "verticalMeaning": "Shows the solar energy received per second and per square metre in the selected wavelength band. The higher the line, the greater the flux.",
-        "unitMeaning": "W/m² means watts per square metre.",
-        "horizontalTitle": "Horizontal axis: time",
-        "horizontalMeaning": "Shows when each measurement was taken. Time moves from left to right. Times are in UTC (Coordinated Universal Time), a shared time reference for comparing observations.",
-        "logScaleMeaning": "{small} equals {decimal}. Going from {small} to {large} means ten times more flux (logarithmic scale)."
+        "imageTitle": "How to read these images",
+        "verticalTitle": "Vertical axis:",
+        "horizontalTitle": "Horizontal axis:",
+        "horizontalMeaning": "time from left to right, in UTC (Coordinated Universal Time).",
+        "wavelengthTitle": "Band:",
+        "wavelengthMeaning": "wavelength in angstroms (Å); 10 Å equal 1 nanometre.",
+        "captureTitle": "Date and time:",
+        "captureMeaning": "capture time of each image, in UTC (Coordinated Universal Time).",
+        "frequencyMeaning": "frequency in MHz (megahertz); 1 MHz equals one million cycles per second.",
+        "colorTitle": "Colour:",
+        "unknownUnit": "values in the unit supplied by the source: {unit}.",
+        "units": {
+          "wPerM2": "solar flux in W/m² (watts per square metre) for the selected band.",
+          "index": "Mg II index, a unitless ratio between the core and wings of the magnesium lines.",
+          "nanotesla": "magnetic field in nT (nanoteslas); 1 nT is one billionth of a tesla.",
+          "particles": "particles per cm², second, steradian (sr) and kiloelectronvolt (keV).",
+          "protonUnit": "protons per cm², second, steradian (sr) and kiloelectronvolt (keV).",
+          "pfu": "integral flux; 1 pfu is one proton per cm², second and steradian (sr).",
+          "ehisUnit": "ions per cm², second, steradian (sr) and MeV per nucleon (energy).",
+          "relativeIntensity": "simulated relative intensity; higher values mean greater intensity, with no defined physical unit."
+        }
       },
       "areaLabel": "Chart area: {label}",
       "title": "Chart of {label}",

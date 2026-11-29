@@ -48,6 +48,7 @@ import { DynamicSpectrumChart } from './DynamicSpectrumChart'
 import { InstrumentProductSelect } from './InstrumentProductSelect'
 import { ResourceDownloadActions, type ResourceDownloadMessage } from './ResourceDownloadActions'
 import { ScientificDataChart } from './ScientificDataChart'
+import { ScientificDataReadingGuide } from './ScientificDataReadingGuide'
 import { LoadingRegion } from '@/app/components/public/skeleton/LoadingRegion'
 
 import { ScientificResultsSkeleton } from './ScientificResultsSkeleton'
@@ -786,7 +787,10 @@ export function ScientificDataExplorer({
                     unit={result.parameter.unit}
                     chartStyle={chartStyle ?? undefined}
                     quantityLabel={isExisFlux ? tCharts('flux') : undefined}
-                    explainSolarFlux={isExisFlux}
+                  />
+                  <ScientificDataReadingGuide
+                    visualization={result.visualization}
+                    unit={result.parameter.unit}
                   />
 
                   <DataTable
@@ -808,11 +812,17 @@ export function ScientificDataExplorer({
               ) : null}
 
               {result.visualization === 'image-sequence' && result.images.length > 0 ? (
-                <SuviImageSequence
-                  images={result.images}
-                  productName={result.product.name}
-                  satellite={result.origin.satellite}
-                />
+                <>
+                  <SuviImageSequence
+                    images={result.images}
+                    productName={result.product.name}
+                    satellite={result.origin.satellite}
+                  />
+                  <ScientificDataReadingGuide
+                    visualization={result.visualization}
+                    unit={result.parameter.unit}
+                  />
+                </>
               ) : null}
 
               {result.visualization === 'dynamic-spectrum' && result.cells.length > 0 ? (
@@ -824,6 +834,10 @@ export function ScientificDataExplorer({
                     cells={result.cells}
                     frequencies={result.frequencies}
                     timestamps={result.timestamps}
+                    unit={result.parameter.unit}
+                  />
+                  <ScientificDataReadingGuide
+                    visualization={result.visualization}
                     unit={result.parameter.unit}
                   />
                   <DataTable
