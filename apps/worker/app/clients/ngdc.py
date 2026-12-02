@@ -1,12 +1,15 @@
 """What every reader of NOAA's NGDC GOES archive shares.
 
 The archive at ``BASE_URL`` is a tree of plain Apache directory listings, one
-tree per spacecraft and product. SUVI (:mod:`app.clients.suvi`), EXIS
-(:mod:`app.clients.exis`), MAG (:mod:`app.clients.mag`) and SEISS
-(:mod:`app.clients.seiss`) differ in how their files are named and how often
-they appear, but not in how a listing is read or a file is fetched, so that
-part lives here once. EXIS, MAG and SEISS are all daily products filed by
-month, so their month walk lives here too.
+tree per spacecraft and product. EXIS (:mod:`app.clients.exis`), MAG
+(:mod:`app.clients.mag`) and SEISS (:mod:`app.clients.seiss`) differ in how
+their files are named and how often they appear, but not in how a listing is
+read or a file is fetched, so that part lives here once. They are all daily
+products filed by month, so their month walk lives here too.
+
+SUVI no longer reads this archive: NGDC stopped receiving its data on
+2026-11-28, and it now comes from NOAA's S3 archive through
+:mod:`app.clients.s3_archive`.
 """
 
 from collections.abc import Sequence
