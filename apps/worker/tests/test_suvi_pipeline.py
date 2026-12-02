@@ -1,14 +1,16 @@
-"""The ``suvi-pipeline`` processor, with the archive served from memory.
+"""The ``suvi-pipeline`` processor, with the S3 archive served from memory.
 
-The processor takes its window from the clock, so the frame the fake archive
-serves is named after the current time rather than hard-coded. The archive
-serves a real gzipped FITS file — the pipeline now actually decodes it — built
-with the same header cards ``test_process_headers.py`` uses, so a change to
-one that breaks the other is caught here too.
+The processor takes its window from the clock, so the bundles the fake archive
+serves are named after the current hour rather than hard-coded. Every bundle is
+a real ``.tar.gz`` of real gzipped FITS files, built with the same header cards
+``test_process_headers.py`` uses, so a change to one that breaks the other is
+caught here too. The catalogue (``latest_published``, ``persist``) and the
+preview upload are mocked; they have their own tests.
 """
 
 import gzip
 import io
+import tarfile
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -24,11 +26,11 @@ from app.processors import suvi_pipeline
 from app.services.process_headers import ProcessHeaders
 
 FRAME_ID = uuid.UUID("22222222-2222-2222-2222-222222222222")
-PREVIEW_KEY = "suvi/g19/fe093/20260918T041407.webp"
+PREVIEW_KEY = "suvi/g19/fe131/20261202T181407.webp"
 
 HEADER_CARDS: dict[str, Any] = {
     "DATE-OBS": "2026-09-18T04:14:07.332",
-    "WAVELNTH": 94.0,
+    "WAVELNTH": 131.0,
     "TELESCOP": "G19",
     "EXPTIME": 0.999728,
     "CRPIX1": 666.8828548,
@@ -48,14 +50,27 @@ HEADER_CARDS: dict[str, Any] = {
 }
 
 
-def frame_name(observed: datetime) -> str:
-    """A long-exposure GOES-19 Fe093 file name for ``observed``."""
+def frame_name(observed: datetime, long: bool = True) -> str:
+    """A GOES-19 Fe131 member name for an exposure starting at ``observed``."""
     start = f"{observed:%Y%j%H%M%S}0"
-    end = f"{observed + timedelta(seconds=1):%Y%j%H%M%S}0"
-    return f"OR_SUVI-L1b-Fe093_G19_s{start}_e{end}_c{end}.fits.gz"
+    end = f"{observed + timedelta(seconds=1 if long else 0):%Y%j%H%M%S}0"
+    return f"OR_SUVI-L1b-Fe131_G19_s{start}_e{end}_c{end}.fits.gz"
 
 
-def gzipped_fits_bytes() -> bytes:
+def bundle_key(start: datetime, version: str = "0-0-0") -> str:
+    end = start + timedelta(hours=1)
+    return (
+        f"GOES-R/GOES-19/SUVI/OR_SUVI-L1b-Fe131/{start:%Y/%m/%d}/"
+        f"OR_SUVI-L1b-Fe131_G19_s{start:%Y%j}T{start:%H%M%S}0"
+        f"_e{end:%Y%j}T{end:%H%M%S}0_v{version}.tar.gz"
+    )
+
+
+def hour_ago(hours: int) -> datetime:
+    return datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(hours=hours)
+
+
+def gzipped_fits_bytes(observed: datetime | None = None) -> bytes:
     """A minimal, real, gzipped FITS frame carrying the header cards above.
 
     ``_decode_fits`` runs ``gzip.decompress`` then ``fits.open`` for real now,
@@ -67,6 +82,8 @@ def gzipped_fits_bytes() -> bytes:
     hdu = fits.PrimaryHDU(data=np.zeros((4, 4), dtype=np.float32))
     for keyword, value in HEADER_CARDS.items():
         hdu.header[keyword] = value
+    if observed is not None:
+        hdu.header["DATE-OBS"] = observed.replace(tzinfo=None).isoformat()
     buffer = io.BytesIO()
     hdu.writeto(buffer)
     return gzip.compress(buffer.getvalue())
@@ -74,7 +91,7 @@ def gzipped_fits_bytes() -> bytes:
 
 def payload(**changes: Any) -> SuviPipelinePayload:
     return SuviPipelinePayload.model_validate(
-        {"channel": "Fe093", "spacecraft": 19, "lookbackMinutes": 10, **changes}
+        {"channel": "Fe131", "spacecraft": 19, "lookbackHours": 6, **changes}
     )
 
 
@@ -116,81 +133,208 @@ def mock_publish_preview(
     return publish
 
 
-async def test_describes_the_frame_it_downloaded(monkeypatch: pytest.MonkeyPatch) -> None:
-    observed = datetime.now(UTC) - timedelta(minutes=1)
-    name = frame_name(observed)
-    day = f"/{observed:%Y/%m/%d}/"
-    content = gzipped_fits_bytes()
+def make_bundle(start: datetime, minutes: tuple[int, ...] = (2, 6, 10)) -> bytes:
+    """A bundle of ``start``'s hour: one long and one short frame per minute given."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        for minute in minutes:
+            observed = start + timedelta(minutes=minute, seconds=31)
+            for long in (True, False):
+                name = frame_name(observed if long else observed + timedelta(seconds=60), long)
+                content = gzipped_fits_bytes(observed)
+                info = tarfile.TarInfo(name)
+                info.size = len(content)
+                tar.addfile(info, io.BytesIO(content))
+    return buffer.getvalue()
+
+
+def archive(bundles: dict[datetime, bytes]) -> Any:
+    """A handler serving listings and downloads for ``bundles`` (hour start -> tar.gz)."""
+    by_key = {bundle_key(start): content for start, content in bundles.items()}
 
     def handler(request: httpx.Request) -> httpx.Response:
-        url = str(request.url)
-        # Only the frame's own day lists it. Shortly after midnight UTC the window spans two
-        # days, and serving the frame from both would count it twice.
-        if url.endswith(day):
-            return httpx.Response(200, text=f'<a href="{name}">{name}</a>')
-        if url.endswith("/"):
-            return httpx.Response(200, text="<html><body>empty</body></html>")
-        return httpx.Response(200, content=content)
+        if "prefix" in request.url.params:
+            prefix = request.url.params["prefix"]
+            contents = "".join(
+                f"<Contents><Key>{key}</Key><LastModified>2026-12-02T01:00:00.000Z</LastModified>"
+                f"<ETag>&quot;e&quot;</ETag><Size>{len(content)}</Size></Contents>"
+                for key, content in by_key.items()
+                if key.startswith(prefix)
+            )
+            return httpx.Response(200, text=f"<ListBucketResult>{contents}</ListBucketResult>")
+        key = request.url.path.removeprefix("/satellite-spaceweather/")
+        return httpx.Response(200, content=by_key[key])
 
-    serve(monkeypatch, handler)
+    return handler
+
+
+def downloads(requested: list[str]) -> list[str]:
+    return [url for url in requested if url.endswith(".tar.gz")]
+
+
+def published(monkeypatch: pytest.MonkeyPatch, *answers: datetime | None) -> AsyncMock:
+    """Stub ``latest_published``; with several answers they are returned in turn."""
+    latest = (
+        AsyncMock(side_effect=list(answers))
+        if len(answers) > 1
+        else AsyncMock(return_value=answers[0] if answers else None)
+    )
+    monkeypatch.setattr(ProcessHeaders, "latest_published", latest)
+    return latest
+
+
+async def test_ingests_every_long_frame_oldest_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    start = hour_ago(2)
+    serve_requests = serve(monkeypatch, archive({start: make_bundle(start, (30, 2, 18))}))
+    published(monkeypatch, None)
     persist = mock_process_headers(monkeypatch)
     publish = mock_publish_preview(monkeypatch)
     job = AsyncMock()
 
     result = await suvi_pipeline.run(payload(), job)
 
-    assert result["channel"] == "Fe093"
+    assert result["channel"] == "Fe131"
     assert result["spacecraft"] == 19
+    assert result["bundle"]["name"] == bundle_key(start).rsplit("/", 1)[-1]
     assert result["available"] == 1
-    assert result["frameId"] == str(FRAME_ID)
-    assert result["file"] == {
-        "name": name,
-        "url": result["file"]["url"],
-        "observedAt": result["file"]["observedAt"],
-        "exposure": "long",
-        "bytes": len(content),
-    }
-    assert result["file"]["url"].endswith(f"/suvi-l1b-fe094{day}{name}")
-    assert "block" not in result
-    assert result["preview"] == PREVIEW_KEY
-    persist.assert_awaited_once()
-    publish.assert_awaited_once()
-    job.updateProgress.assert_any_await(50)
-    job.updateProgress.assert_any_await(75)
+    assert result["pending"] == 1
+    assert result["failed"] == []
+    observed = [frame["observedAt"] for frame in result["frames"]]
+    assert observed == sorted(observed)
+    assert len(observed) == 3
+    assert result["frames"][0]["frameId"] == str(FRAME_ID)
+    assert result["frames"][0]["preview"] == PREVIEW_KEY
+    assert persist.await_count == 3
+    assert publish.await_count == 3
+    assert len(downloads(serve_requests)) == 1
+    progress = [call.args[0] for call in job.updateProgress.await_args_list]
+    assert progress == [10, 25, 50, 66, 83, 100, 100]
+
+
+async def test_a_complete_bundle_is_not_downloaded(monkeypatch: pytest.MonkeyPatch) -> None:
+    start = hour_ago(2)
+    requested = serve(monkeypatch, archive({start: make_bundle(start)}))
+    published(monkeypatch, start + timedelta(minutes=57))
+    persist = mock_process_headers(monkeypatch)
+    publish = mock_publish_preview(monkeypatch)
+    job = AsyncMock()
+
+    result = await suvi_pipeline.run(payload(), job)
+
+    assert result["bundle"] is None
+    assert result["available"] == 1
+    assert result["pending"] == 0
+    assert result["frames"] == []
+    assert not downloads(requested)
+    persist.assert_not_awaited()
+    publish.assert_not_awaited()
     job.updateProgress.assert_awaited_with(100)
 
 
-async def test_reports_no_frame_without_downloading_anything(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    requested = serve(
-        monkeypatch, lambda _: httpx.Response(200, text="<html><body>empty</body></html>")
-    )
+async def test_a_partially_ingested_bundle_is_redone(monkeypatch: pytest.MonkeyPatch) -> None:
+    start = hour_ago(2)
+    requested = serve(monkeypatch, archive({start: make_bundle(start)}))
+    published(monkeypatch, start + timedelta(minutes=30))
     persist = mock_process_headers(monkeypatch)
-    publish = mock_publish_preview(monkeypatch)
+    mock_publish_preview(monkeypatch)
 
     result = await suvi_pipeline.run(payload(), AsyncMock())
 
-    assert result["file"] is None
-    assert "block" not in result
-    assert not [url for url in requested if url.endswith(".fits.gz")]
-    persist.assert_not_awaited()
-    publish.assert_not_awaited()
+    assert len(downloads(requested)) == 1
+    assert len(result["frames"]) == 3
+    assert persist.await_count == 3
 
 
-async def test_a_frame_older_than_the_window_is_not_downloaded(
+async def test_an_older_bundle_is_processed_when_the_newer_one_is_complete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    name = frame_name(datetime.now(UTC) - timedelta(hours=3))
-    requested = serve(
-        monkeypatch, lambda _: httpx.Response(200, text=f'<a href="{name}">{name}</a>')
-    )
+    older, newer = hour_ago(3), hour_ago(2)
+    requested = serve(monkeypatch, archive({older: make_bundle(older), newer: make_bundle(newer)}))
+    # Bundles are checked newest first.
+    published(monkeypatch, newer + timedelta(minutes=57), None)
+    mock_process_headers(monkeypatch)
+    mock_publish_preview(monkeypatch)
+
+    result = await suvi_pipeline.run(payload(), AsyncMock())
+
+    assert result["bundle"]["name"] == bundle_key(older).rsplit("/", 1)[-1]
+    assert result["available"] == 2
+    assert result["pending"] == 1
+    assert [url.rsplit("/", 1)[-1] for url in downloads(requested)] == [
+        bundle_key(older).rsplit("/", 1)[-1]
+    ]
+
+
+async def test_reports_nothing_to_do_for_an_empty_archive(monkeypatch: pytest.MonkeyPatch) -> None:
+    requested = serve(monkeypatch, archive({}))
+    latest = published(monkeypatch)
+    persist = mock_process_headers(monkeypatch)
+
+    result = await suvi_pipeline.run(payload(), AsyncMock())
+
+    assert result["bundle"] is None
+    assert result["available"] == 0
+    assert result["pending"] == 0
+    assert not downloads(requested)
+    latest.assert_not_awaited()
+    persist.assert_not_awaited()
+
+
+async def test_one_failing_frame_does_not_stop_the_others(monkeypatch: pytest.MonkeyPatch) -> None:
+    start = hour_ago(2)
+    serve(monkeypatch, archive({start: make_bundle(start)}))
+    published(monkeypatch, None)
+    persist = AsyncMock(side_effect=[FRAME_ID, RuntimeError("database is down"), FRAME_ID])
+    monkeypatch.setattr(ProcessHeaders, "persist", persist)
+    mock_publish_preview(monkeypatch)
+    job = AsyncMock()
+
+    result = await suvi_pipeline.run(payload(), job)
+
+    assert len(result["frames"]) == 2
+    assert [failure["error"] for failure in result["failed"]] == ["database is down"]
+    assert result["failed"][0]["name"].endswith(".fits.gz")
+    job.updateProgress.assert_awaited_with(100)
+
+
+async def test_the_job_fails_when_every_frame_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    start = hour_ago(2)
+    serve(monkeypatch, archive({start: make_bundle(start)}))
+    published(monkeypatch, None)
+    monkeypatch.setattr(ProcessHeaders, "persist", AsyncMock(side_effect=RuntimeError("down")))
+    mock_publish_preview(monkeypatch)
+
+    with pytest.raises(RuntimeError, match="Every frame"):
+        await suvi_pipeline.run(payload(), AsyncMock())
+
+
+async def test_a_frame_without_pixels_is_catalogued_without_a_preview(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    start = hour_ago(2)
+    serve(monkeypatch, archive({start: make_bundle(start, (2,))}))
+    published(monkeypatch, None)
     persist = mock_process_headers(monkeypatch)
     publish = mock_publish_preview(monkeypatch)
+    header = fits.Header()
+    for keyword, value in HEADER_CARDS.items():
+        header[keyword] = value
+    monkeypatch.setattr(suvi_pipeline, "_decode_fits", lambda _: (header, None))
 
-    result = await suvi_pipeline.run(payload(lookbackMinutes=10), AsyncMock())
+    result = await suvi_pipeline.run(payload(), AsyncMock())
 
-    assert result["file"] is None
-    assert not [url for url in requested if url.endswith(".fits.gz")]
-    persist.assert_not_awaited()
+    assert result["frames"][0]["preview"] is None
+    persist.assert_awaited_once()
     publish.assert_not_awaited()
+
+
+async def test_a_corrupt_bundle_fails_the_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    start = hour_ago(2)
+    serve(monkeypatch, archive({start: b"this is not a gzip file"}))
+    published(monkeypatch, None)
+    persist = mock_process_headers(monkeypatch)
+
+    with pytest.raises(ValueError, match="Corrupt SUVI bundle"):
+        await suvi_pipeline.run(payload(), AsyncMock())
+
+    persist.assert_not_awaited()

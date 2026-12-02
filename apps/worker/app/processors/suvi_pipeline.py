@@ -1,21 +1,34 @@
-"""``suvi-pipeline``: fetch the most recent SUVI L1b frame for one channel,
-decode it, catalogue it and render its pixels as an illustration.
+"""``suvi-pipeline``: ingest one hourly SUVI bundle for one channel.
 
-All archive knowledge lives in :mod:`app.clients.suvi`; this processor only
-decides the window, reports progress and hands off the decoded FITS header
-and pixel matrix. The header goes to
-:class:`app.services.process_headers.ProcessHeaders`, which writes the
-catalogue row (Postgres) and the metric points (InfluxDB). The matrix goes to
-:func:`app.services.suvi_preview.publish_preview`, which renders it straight
-to a WebP image (these images are illustrative only, not a scientific product) and
-stores both a per-frame archival copy and the always-latest WebP the PoC
-viewer at `/suvi` reads (see `docs/suvi-downloader.md`).
+NOAA publishes a ``.tar.gz`` per channel per hour (about 73 minutes after the
+hour ends) holding 15 long-exposure and 30 short-exposure frames. Each run:
+
+1. lists the bundles in the payload's ``lookbackHours`` window (10%),
+2. asks the catalogue which of them are already complete (25%),
+3. downloads the newest incomplete one to a temporary file and reads its
+   long-exposure frames in memory (50%),
+4. for every frame, oldest first, decodes the FITS file, catalogues it
+   (Postgres + InfluxDB through
+   :class:`app.services.process_headers.ProcessHeaders`) and renders its
+   preview image (:func:`app.services.suvi_preview.publish_preview`), moving
+   the bar from 50% to 100%.
+
+A bundle counts as complete when the newest frame published for its hour is
+within :data:`COMPLETE_TAIL` of the hour's end. Frames are processed oldest
+first, so a run that dies midway leaves the tail missing and the next run
+redoes the bundle; the upserts and preview keys are idempotent. Catch-up comes
+from the schedule running twice an hour.
+
+A frame that fails is logged and reported in ``failed`` while the rest go on;
+if every frame fails the job fails. A listing, download or corrupt-bundle error
+fails the job outright. All archive knowledge lives in :mod:`app.clients.suvi`.
+See ``docs/suvi-pipeline.md``.
 """
 
 import asyncio
 import gzip
 import io
-import uuid
+import tempfile
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -23,7 +36,13 @@ import httpx
 from astropy.io import fits
 
 from app.clients.storage import get_object_storage
-from app.clients.suvi import SuviChannel, SuviDownloader
+from app.clients.suvi import (
+    SuviBundle,
+    SuviChannel,
+    SuviDownload,
+    SuviDownloader,
+    extract_long_frames,
+)
 from app.logging import get_logger
 from app.models.jobs import SuviPipelinePayload
 from app.services.process_headers import ProcessHeaders
@@ -32,33 +51,15 @@ from app.services.suvi_preview import publish_preview
 log = get_logger(__name__)
 
 REQUEST_TIMEOUT = 120
-
-
-def _build_search_params(payload: SuviPipelinePayload) -> tuple[SuviChannel, timedelta]:
-    """Extract search parameters from payload."""
-    return SuviChannel(payload.channel), timedelta(minutes=payload.lookback_minutes)
-
-
-def _handle_no_frames_found(channel: SuviChannel, payload: SuviPipelinePayload) -> dict[str, Any]:
-    """Build result when no frames are available in the search window."""
-    log.info(
-        "no suvi frame in window",
-        channel=channel.value,
-        spacecraft=payload.spacecraft,
-        lookback_minutes=payload.lookback_minutes,
-    )
-    return {
-        "channel": channel.value,
-        "spacecraft": payload.spacecraft,
-        "file": None,
-        "pipelineDate": datetime.now(UTC).isoformat(),
-    }
+# A bundle is complete once a frame within this much of the end of its hour is published.
+# The long exposures are four minutes apart, so the last one lands 2-4 minutes before the end.
+COMPLETE_TAIL = timedelta(minutes=6)
 
 
 def _decode_fits(compressed_bytes: bytes) -> tuple[Any, Any]:
     """Gunzip and open the frame, and pull out its header and data matrix.
 
-    This runs on a worker thread (see :func:`run`), so everything the caller
+    This runs on a worker thread (see :func:`_ingest_frame`), so everything the caller
     needs has to be extracted here, before returning. ``fits.open`` hands back
     a lazy ``HDUList`` backed by the open in-memory buffer; the header and
     data array must be fully read out — and the file closed via the ``with``
@@ -79,61 +80,118 @@ def _decode_fits(compressed_bytes: bytes) -> tuple[Any, Any]:
     return header, data_matrix
 
 
-def _build_success_result(
-    channel: SuviChannel,
-    download: Any,
-    available_count: int,
-    frame_id: uuid.UUID,
-    preview: str | None,
-) -> dict[str, Any]:
-    """Build successful result with downloaded file metadata."""
-    log.info(
-        "downloaded suvi frame",
-        channel=channel.value,
-        spacecraft=download.file.spacecraft,
-        name=download.file.name,
-        bytes=len(download.content),
+async def _is_complete(satellite: str, channel: SuviChannel, bundle: SuviBundle) -> bool:
+    latest = await ProcessHeaders.latest_published(
+        satellite, channel.value, bundle.start, bundle.end
     )
-
-    return {
-        "channel": channel.value,
-        "spacecraft": download.file.spacecraft,
-        "file": {
-            "name": download.file.name,
-            "url": download.file.url,
-            "observedAt": download.file.start.isoformat(),
-            "exposure": download.file.exposure,
-            "bytes": len(download.content),
-        },
-        "available": available_count,
-        "frameId": str(frame_id),
-        "preview": preview,
-        "pipelineDate": datetime.now(UTC).isoformat(),
-    }
+    return latest is not None and latest >= bundle.end - COMPLETE_TAIL
 
 
-async def run(payload: SuviPipelinePayload, job: Any) -> dict[str, Any]:
-    channel, lookback = _build_search_params(payload)
-
-    async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT, follow_redirects=True) as client:
-        downloader = SuviDownloader(client, spacecraft=payload.spacecraft)
-        available = await downloader.list_recent(channel, lookback)
-        await job.updateProgress(50)
-
-        if not available:
-            await job.updateProgress(100)
-            return _handle_no_frames_found(channel, payload)
-
-        download = await downloader.fetch(available[0])
-
+async def _ingest_frame(download: SuviDownload) -> dict[str, Any]:
+    """Decode, catalogue and render one frame; return its entry for the result."""
     header, data_matrix = await asyncio.to_thread(_decode_fits, download.content)
-    await job.updateProgress(75)
-
     fields = ProcessHeaders.parse(header, download.file)
     frame_id = await ProcessHeaders().persist(fields)
     preview: str | None = None
     if data_matrix is not None:
         preview = await publish_preview(get_object_storage(), data_matrix, fields, frame_id)
-    await job.updateProgress(100)
+    return {
+        "name": download.file.name,
+        "observedAt": fields.observed_at.isoformat(),
+        "bytes": len(download.content),
+        "frameId": str(frame_id),
+        "preview": preview,
+    }
 
-    return _build_success_result(channel, download, len(available), frame_id, preview)
+
+def _bundle_info(bundle: SuviBundle) -> dict[str, Any]:
+    return {
+        "name": bundle.name,
+        "url": bundle.url,
+        "start": bundle.start.isoformat(),
+        "end": bundle.end.isoformat(),
+    }
+
+
+def _result(
+    payload: SuviPipelinePayload,
+    bundle: SuviBundle | None,
+    available: int,
+    pending: int,
+    frames: list[dict[str, Any]],
+    failed: list[dict[str, str]],
+) -> dict[str, Any]:
+    return {
+        "channel": payload.channel,
+        "spacecraft": payload.spacecraft,
+        "bundle": None if bundle is None else _bundle_info(bundle),
+        "available": available,
+        "pending": pending,
+        "frames": frames,
+        "failed": failed,
+        "pipelineDate": datetime.now(UTC).isoformat(),
+    }
+
+
+async def run(payload: SuviPipelinePayload, job: Any) -> dict[str, Any]:
+    channel = SuviChannel(payload.channel)
+    satellite = f"G{payload.spacecraft}"
+    lookback = timedelta(hours=payload.lookback_hours)
+
+    async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT, follow_redirects=True) as client:
+        downloader = SuviDownloader(client, spacecraft=payload.spacecraft)
+        bundles = await downloader.list_bundles(channel, lookback)
+        await job.updateProgress(10)
+
+        # Newest first, so the first incomplete one is the newest incomplete one.
+        incomplete = [b for b in bundles if not await _is_complete(satellite, channel, b)]
+        await job.updateProgress(25)
+
+        if not incomplete:
+            log.info(
+                "no incomplete suvi bundle in window",
+                channel=channel.value,
+                spacecraft=payload.spacecraft,
+                lookback_hours=payload.lookback_hours,
+                available=len(bundles),
+            )
+            await job.updateProgress(100)
+            return _result(payload, None, len(bundles), 0, [], [])
+
+        bundle = incomplete[0]
+        with tempfile.TemporaryFile() as archive:
+            size = await downloader.download_bundle(bundle, archive)
+            downloads = await asyncio.to_thread(extract_long_frames, archive, bundle)
+    await job.updateProgress(50)
+    log.info(
+        "downloaded suvi bundle",
+        channel=channel.value,
+        spacecraft=payload.spacecraft,
+        name=bundle.name,
+        bytes=size,
+        frames=len(downloads),
+    )
+
+    frames: list[dict[str, Any]] = []
+    failed: list[dict[str, str]] = []
+    for index, download in enumerate(downloads):
+        try:
+            frames.append(await _ingest_frame(download))
+        except Exception as error:
+            log.exception("suvi frame failed", name=download.file.name, bundle=bundle.name)
+            failed.append({"name": download.file.name, "error": str(error)})
+        await job.updateProgress(50 + 50 * (index + 1) // len(downloads))
+
+    if downloads and not frames:
+        raise RuntimeError(f"Every frame of {bundle.name} failed ({len(failed)})")
+
+    newest = max((download.file.start for download in downloads), default=None)
+    if newest is None or newest < bundle.end - COMPLETE_TAIL or failed:
+        log.warning(
+            "suvi bundle still incomplete after ingest",
+            name=bundle.name,
+            frames=len(frames),
+            failed=len(failed),
+        )
+    await job.updateProgress(100)
+    return _result(payload, bundle, len(bundles), len(incomplete), frames, failed)
