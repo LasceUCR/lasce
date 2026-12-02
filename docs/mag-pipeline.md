@@ -23,7 +23,7 @@ handling of republished days. Read that document for the reasoning this one only
 file per minute; at about 3.4 s per download, four at a time, the form's default 00:00–23:59 query
 fetched about 1 440 files and took about 20 minutes, close to the job's 30-minute timeout.
 
-NOAA's NGDC archive (the one SUVI and EXIS already use) publishes MAG three ways for GOES-19:
+NOAA's NGDC archive (the one EXIS already uses) publishes MAG three ways for GOES-19:
 
 | Directory               | Cadence | Size per day | Notes                                      |
 | ----------------------- | ------- | ------------ | ------------------------------------------ |
@@ -46,7 +46,7 @@ goes19/l2/data/magn-l2-avg1m/2026/10/dn_magn-l2-avg1m_g19_d20261014_v2-0-4.nc
 
 | Concern                                              | Owner                                                            |
 | ---------------------------------------------------- | ---------------------------------------------------------------- |
-| Listing and fetching NGDC directories, month walk    | `app/clients/ngdc.py` (shared with SUVI and EXIS)                |
+| Listing and fetching NGDC directories, month walk    | `app/clients/ngdc.py` (shared with EXIS and SEISS)               |
 | MAG file names, `Last-Modified`                      | `app/clients/mag.py` (`MagDownloader`)                           |
 | The netCDF lock, quality mask, time and JSON helpers | `app/clients/netcdf.py` (shared with EXIS)                       |
 | Decoding every channel, storing it                   | `app/services/mag_readings.py`                                   |

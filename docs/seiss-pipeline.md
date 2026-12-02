@@ -25,7 +25,7 @@ catalogue row are the same for all of them, so they are written once:
 
 | Concern                                           | Owner                                                                    |
 | ------------------------------------------------- | ------------------------------------------------------------------------ |
-| Listing and fetching NGDC directories, month walk | `app/clients/ngdc.py` (shared with SUVI, EXIS and MAG)                   |
+| Listing and fetching NGDC directories, month walk | `app/clients/ngdc.py` (shared with EXIS and MAG)                         |
 | Each product's directory and file names           | `app/clients/seiss.py` (`SeissProduct`, `SeissDownloader`)               |
 | The netCDF lock, quality masks, time helpers      | `app/clients/netcdf.py` (shared with EXIS and MAG)                       |
 | Decoding one product's file                       | `app/services/seiss/ehis.py`, `app/services/seiss/sgps.py`               |

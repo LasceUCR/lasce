@@ -17,8 +17,8 @@ calls the modules that do the work in order, and reports progress back to BullMQ
 
 ## Why a day at a time, not "the latest frame"
 
-NOAA's NGDC archive does **not** publish EXIS the way it publishes SUVI. SUVI appears frame by
-frame, minutes after observation. EXIS appears as **one aggregated NetCDF per product per UTC
+NOAA's NGDC archive does **not** publish EXIS the way SUVI is published. SUVI appears in hourly bundles of frames,
+over an hour after observation. EXIS appears as **one aggregated NetCDF per product per UTC
 day**, in one directory per month:
 
 ```
@@ -40,7 +40,7 @@ L1b.
 
 | Concern                                         | Owner                                                      |
 | ----------------------------------------------- | ---------------------------------------------------------- |
-| Listing and fetching NGDC directories           | `app/clients/ngdc.py` (shared with SUVI)                   |
+| Listing and fetching NGDC directories           | `app/clients/ngdc.py` (shared with MAG and SEISS)          |
 | EXIS file names, month windows, `Last-Modified` | `app/clients/exis.py` (`ExisDownloader`)                   |
 | The netCDF lock, XRS primary-detector selection | `app/clients/netcdf.py` (shared with `query-goes-archive`) |
 | Decoding every channel, storing it              | `app/services/exis_readings.py`                            |

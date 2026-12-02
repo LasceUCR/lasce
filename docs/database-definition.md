@@ -435,7 +435,7 @@ measurement.
 | `satellite`     | `String`    | `text`             | not null; FITS `TELESCOP`, e.g. `"G19"`                                                                                                                                 |
 | `channel`       | `String`    | `text`             | not null; archive channel token, e.g. `"Fe093"` — from the file name, not the header                                                                                    |
 | `file_name`     | `String`    | `text`             | `UNIQUE`, not null                                                                                                                                                      |
-| `source_url`    | `String`    | `text`             | not null                                                                                                                                                                |
+| `source_url`    | `String`    | `text`             | not null; `<bundle URL>#<member name>`, the hourly S3 bundle plus the frame inside it                                                                                   |
 | `exposure_time` | `Float?`    | `double precision` | nullable; FITS `EXPTIME`, seconds                                                                                                                                       |
 | `sun_center_x`  | `Float?`    | `double precision` | nullable; FITS `CRPIX1`                                                                                                                                                 |
 | `sun_center_y`  | `Float?`    | `double precision` | nullable; FITS `CRPIX2`                                                                                                                                                 |
@@ -1060,8 +1060,8 @@ publications and seed news carry an English translation, so they read as complet
 legacy.
 
 `apps/worker/app/services/process_headers.py`'s `ProcessHeaders.persist()` is the only writer of
-`solar.suvi_frames`, called from the `suvi-pipeline` processor after a frame is downloaded and
-decoded. Nothing in `apps/web` reads it yet.
+`solar.suvi_frames`, called from the `suvi-pipeline` processor, once per long-exposure frame of an hourly bundle,
+after it is decoded. Nothing in `apps/web` reads it yet.
 `apps/worker/app/services/exis_readings.py`'s `ExisReadings.persist()` is the only writer of
 `solar.exis_files`, and `ExisReadings.ingested_modified_at()` its only reader; both are called
 from the `exis-pipeline` processor. Nothing in `apps/web` reads it yet.
