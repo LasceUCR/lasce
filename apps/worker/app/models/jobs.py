@@ -38,11 +38,11 @@ class QueryGoesArchivePayload(JobPayload):
 
 
 class SuviPipelinePayload(JobPayload):
-    """Fetch the most recent SUVI L1b frame for one channel."""
+    """Ingest the newest incomplete hourly SUVI bundle (long-exposure frames) for one channel."""
 
     channel: Literal["Fe093", "Fe131", "Fe171", "Fe195", "Fe284", "He303"]
     spacecraft: int = Field(default=19)
-    lookback_minutes: int = Field(alias="lookbackMinutes", ge=1, le=1440, default=10)
+    lookback_hours: int = Field(alias="lookbackHours", ge=1, le=48, default=6)
 
 
 class ExisPipelinePayload(JobPayload):

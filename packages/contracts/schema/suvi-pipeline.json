@@ -36,17 +36,17 @@
         }
       ]
     },
-    "lookbackMinutes": {
-      "default": 10,
+    "lookbackHours": {
+      "default": 6,
       "type": "integer",
       "minimum": 1,
-      "maximum": 1440
+      "maximum": 48
     }
   },
   "required": [
     "channel",
     "spacecraft",
-    "lookbackMinutes"
+    "lookbackHours"
   ],
   "additionalProperties": false
 }

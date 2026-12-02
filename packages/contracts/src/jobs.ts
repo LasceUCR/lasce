@@ -38,11 +38,11 @@ export const queryGoesArchivePayload = z.object({
   endTime: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
 })
 
-/** Fetch the most recent SUVI L1b frame for one channel. */
+/** Ingest the newest incomplete hourly SUVI bundle (long-exposure frames) for one channel. */
 export const suviPipelinePayload = z.object({
   channel: z.enum(['Fe093', 'Fe131', 'Fe171', 'Fe195', 'Fe284', 'He303']),
   spacecraft: z.union([z.literal(16), z.literal(17), z.literal(18), z.literal(19)]).default(19),
-  lookbackMinutes: z.number().int().min(1).max(1440).default(10),
+  lookbackHours: z.number().int().min(1).max(48).default(6),
 })
 
 /**
