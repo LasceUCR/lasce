@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/nextjs-vite'
 
 import {
+  findScientificProduct,
   scientificSources,
   type DynamicSpectrumDataResult,
   type ImageSequenceDataResult,
@@ -119,6 +120,42 @@ export const Default: Story = {
 export const WithObservedResults: Story = {
   args: { ...Default.args, initialResult: resultFixture },
 }
+
+/** Fixed demonstration values; these stories never load observations from a data source. */
+function unitDemo(
+  product: ScientificDataQuery['product'],
+  parameterCode: string,
+  values: number[],
+): Story {
+  const source = product === 'ROSAC-I1' ? 'ROSAC' : 'GOES'
+  const selection = findScientificProduct(source, product)!
+  const parameter = selection.product.parameters.find(({ code }) => code === parameterCode)!
+  const query = { ...initialQuery, source, product, parameter: parameterCode } as const
+  const result: TimeSeriesDataResult = {
+    ...resultFixture,
+    query,
+    instrument: selection.instrument,
+    product: selection.product,
+    parameter,
+    origin:
+      source === 'ROSAC'
+        ? { kind: 'simulated', dataset: 'rosac', resolution: 'full' }
+        : resultFixture.origin,
+    points: values.map((value, index) => ({
+      timestamp: resultFixture.points[index]!.timestamp,
+      value,
+    })),
+  }
+  return { args: { ...Default.args, initialQuery: query, initialResult: result } }
+}
+
+export const WithMagneticField = unitDemo('GEOF', 'EPN-x', [-15, -8, 6, 12])
+export const WithMagnesiumIndex = unitDemo('SFEU', 'mgii_index', [0.16, 0.162, 0.161, 0.164])
+export const WithHeavyIonFlux = unitDemo('EHIS', 'H:E1', [0.02, 0.04, 0.03, 0.025])
+export const WithParticleFlux = unitDemo('MPSH', 'electron:T1:E1', [120, 180, 145, 160])
+export const WithProtonFlux = unitDemo('SGPS', 'minus:P1', [0.4, 0.7, 0.6, 0.5])
+export const WithIntegralProtonFlux = unitDemo('SGPS', 'plus:P11', [0.02, 0.05, 0.03, 0.04])
+export const WithRelativeIntensity = unitDemo('ROSAC-I1', 'simulated-intensity', [18, 36, 28, 42])
 
 export const WithoutResults: Story = {
   args: { ...Default.args, initialResult: { ...resultFixture, points: [] } },

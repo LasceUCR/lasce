@@ -263,12 +263,18 @@ These styles use scoped classes in `globals.css`; shared selects and other page 
   plotted dates and times in UTC, localized to the site language. These are the plotted bounds
   (after log-scale filtering), which can be narrower than the requested interval. The time axis uses actual
   timestamps rather than evenly spacing irregular observations.
-  EXIS flux charts in W/m² also include a localized **How to read this chart** note: the vertical
-  axis measures solar energy received per second and per square metre in the selected band; the
-  horizontal axis shows when each measurement was taken in UTC. The note expands the unit and,
-  only for logarithmic charts, explains scientific notation with a decimal example and a tenfold
-  increase. The Mg II index and other quantities do not receive the solar-flux explanation.
-  Scientific references: [GOES X-ray axes (NASA)](https://hdrl.gsfc.nasa.gov/LWS_Space_Weather/GOES_Xray_descrip.html)
+- `ScientificDataReadingGuide` sits outside the chart figure, aligned with the result metadata
+  and summary cards. Its compact, localized note explains the unit and UTC time for every
+  available query: EXIS irradiance and the unitless Mg II ratio, MAG nanoteslas, SEISS
+  differential flux (including EHIS energy per nucleon) and SGPS integral flux in pfu. ROSAC
+  explicitly retains simulated relative intensity without a defined physical unit; its spectrum
+  explains MHz on the vertical axis and intensity through colour. SUVI explains wavelength in
+  angstroms and image capture times, without assigning chart axes to images. Empty results have
+  no guide. Unrecognized units retain the source's label without an inferred physical meaning.
+  Scale and flare-class notes remain in the chart caption, only where applicable.
+  Scientific references: [NOAA EXIS](https://www.ncei.noaa.gov/products/goes-r-extreme-ultraviolet-xray-irradiance),
+  [NOAA SEISS](https://www.ncei.noaa.gov/products/goes-r-space-environment-in-situ),
+  [NOAA proton flux units](https://www.spaceweather.gov/products/goes-proton-flux),
   and [UTC as an international time reference (BIPM)](https://www.bipm.org/en/time-metrology).
 - `DynamicSpectrumChart` receives its title, caption and frequency unit from the caller, without
   assuming a source or whether the observations are simulated.

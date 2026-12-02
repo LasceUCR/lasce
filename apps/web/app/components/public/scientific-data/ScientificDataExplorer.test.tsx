@@ -40,6 +40,44 @@ afterEach(() => {
 
 describe('ScientificDataExplorer', () => {
   test.each([
+    ['GOES', 'GEOF', 'EPN-x', /nanoteslas/],
+    ['GOES', 'EHIS', 'H:E1', /MeV/],
+    ['GOES', 'MPSH', 'electron:T1:E1', /keV/],
+    ['GOES', 'SGPS', 'minus:P1', /keV/],
+    ['GOES', 'SGPS', 'plus:P11', /pfu/],
+    ['ROSAC', 'ROSAC-I1', 'simulated-intensity', /simulad/],
+  ] as const)('explains the unit for %s %s %s', (source, product, parameterCode, meaning) => {
+    const selection = findScientificProduct(source, product)!
+    const parameter = selection.product.parameters.find(({ code }) => code === parameterCode)!
+    renderWithIntl(
+      <ScientificDataExplorer
+        {...withResultsArgs}
+        initialResult={{
+          ...resultFixture,
+          query: { ...resultFixture.query, source, product, parameter: parameterCode },
+          instrument: selection.instrument,
+          product: selection.product,
+          parameter,
+        }}
+      />,
+    )
+    expect(screen.getByRole('note', { name: 'Cómo leer esta gráfica' })).toHaveTextContent(meaning)
+  })
+
+  test.each([
+    [spectrumArgs, 'Cómo leer esta gráfica', /MHz/],
+    [suviArgs, 'Cómo leer estas imágenes', /ángstroms/],
+  ] as const)('includes a guide for image and spectrum results', (args, title, meaning) => {
+    renderWithIntl(<ScientificDataExplorer {...args} />)
+    expect(screen.getByRole('note', { name: title })).toHaveTextContent(meaning)
+  })
+
+  test('omits the reading guide when a query has no observations', () => {
+    renderWithIntl(<ScientificDataExplorer {...withoutResultsArgs} />)
+    expect(screen.queryByRole('note', { name: 'Cómo leer esta gráfica' })).not.toBeInTheDocument()
+  })
+
+  test.each([
     ['es', 'SFXR', '0.05-0.4nm', 'Flujo (W/m²)'],
     ['en', 'SFXR', '0.1-0.8nm', 'Flux (W/m²)'],
     ['es', 'SFEU', '1216', 'Flujo (W/m²)'],
@@ -72,7 +110,7 @@ describe('ScientificDataExplorer', () => {
         expect(screen.getByRole('note', { name: guideName })).toBeInTheDocument()
       } else {
         expect(screen.queryByText(/^(Flujo|Flux) \(/)).not.toBeInTheDocument()
-        expect(screen.queryByRole('note', { name: guideName })).not.toBeInTheDocument()
+        expect(screen.getByRole('note', { name: guideName })).toHaveTextContent(/Mg II/)
       }
     },
   )
