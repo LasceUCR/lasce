@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.clients.db import session_scope
@@ -257,6 +258,29 @@ class ProcessHeaders:
             metrics=metrics,
             roll_deg=_get_float(header, "CROTA"),
         )
+
+    @staticmethod
+    async def latest_published(
+        satellite: str, channel: str, start: datetime, end: datetime
+    ) -> datetime | None:
+        """The newest ``observed_at`` of a frame with a preview in ``[start, end)``,
+        or ``None`` if there is none.
+
+        ``satellite`` is the header's ``TELESCOP`` value (``"G19"``), as
+        :meth:`parse` stores it. A frame counts only once its preview exists,
+        because the preview is the last thing the pipeline writes for it.
+        """
+        stmt = select(func.max(SuviFrame.observed_at)).where(
+            SuviFrame.satellite == satellite,
+            SuviFrame.channel == channel,
+            SuviFrame.observed_at >= start,
+            SuviFrame.observed_at < end,
+            SuviFrame.preview_file.is_not(None),
+        )
+        async with session_scope() as session:
+            result = await session.execute(stmt)
+            latest: datetime | None = result.scalar_one()
+        return latest
 
     async def persist(self, fields: SuviHeaderFields) -> uuid.UUID:
         """Upsert the Postgres row, then write the Influx points. Returns the
