@@ -22,6 +22,25 @@ describe('schedules', () => {
     expect(channels.sort()).toEqual([...suviPipelinePayload.shape.channel.options].sort())
   })
 
+  // Bundles appear ~73 minutes after the hour ends; two runs per hour, never before :13.
+  test('SUVI runs twice an hour per channel with a six hour lookback', () => {
+    const byChannel = Object.fromEntries(
+      suvi.map((schedule) => [(schedule.data as { channel: string }).channel, schedule]),
+    )
+
+    expect(Object.fromEntries(Object.entries(byChannel).map(([k, v]) => [k, v.cron]))).toEqual({
+      Fe093: '16,46 * * * *',
+      Fe131: '18,48 * * * *',
+      Fe171: '21,51 * * * *',
+      Fe195: '23,53 * * * *',
+      Fe284: '27,57 * * * *',
+      He303: '29,59 * * * *',
+    })
+    for (const schedule of suvi) {
+      expect(suviPipelinePayload.parse(schedule.data).lookbackHours).toBe(6)
+    }
+  })
+
   test('EXIS is ingested once per product', () => {
     const products = exis.map((schedule) => (schedule.data as { product: string }).product)
 

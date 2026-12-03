@@ -1,145 +1,112 @@
 # Downloading SUVI images
 
-`apps/worker/app/clients/suvi.py` reads SUVI L1b frames from NOAA's public GOES archive. It
-replaces the NOAA example script the pipeline started from: the archive knowledge lives in one
-module, the parsing is pure functions you can test without a network, and a processor is left
-deciding only which channel it wants and how far back to look.
+`apps/worker/app/clients/suvi.py` reads SUVI L1b frames from NOAA's public S3 archive, on top of the
+generic listing and download client in `apps/worker/app/clients/s3_archive.py`. The archive
+knowledge lives in those two modules, the parsing is pure functions you can test without a network,
+and a processor is left deciding only which channel it wants and how far back to look.
 
-The module never writes to disk. `download()` hands back bytes, so the caller chooses what happens
-next — MinIO, astropy, or nothing at all.
+The old NGDC archive (`data.ngdc.noaa.gov`) has had no SUVI data since 2026-11-28, so SUVI no longer
+uses `app/clients/ngdc.py`; EXIS, MAG and SEISS still do.
+
+## The S3 archive
+
+The bucket sits behind CloudFront at `https://archive.data.noaa.gov/satellite-spaceweather`, with no
+authentication. `GET <base>?list-type=2&prefix=...` returns an S3 `ListObjectsV2` XML page and
+`GET <base>/<key>` downloads an object. SUVI L1b lives at:
+
+```
+GOES-R/GOES-19/SUVI/OR_SUVI-L1b-Fe131/2026/12/02/
+    OR_SUVI-L1b-Fe131_G19_s2026336T1700000_e2026336T1800000_v0-0-0.tar.gz
+```
+
+- One `.tar.gz` per channel per hour, about 96 MB, with 45 members: 15 long and 30 short exposures.
+- The directory is the UTC day in which the bundle **starts**.
+- The channel is spelled the same way in the directory and in the names, so the old
+  `fe094` / `he304` channel trap is gone: build the prefix from `SuviChannel.value`.
+- The members keep the old frame names (`OR_SUVI-L1b-Fe131_G19_s<stamp>_e<stamp>_c<stamp>.fits.gz`),
+  so `parse_file_name` is unchanged. A member's exposure comes from the stamps: one second apart is
+  long, equal is short. Only the **long** exposures are kept.
 
 ## Using it
 
 ```python
 from datetime import timedelta
+import tempfile
 
 import httpx
 
-from app.clients.suvi import SuviChannel, SuviDownloader
+from app.clients.suvi import SuviChannel, SuviDownloader, extract_long_frames
 
 async with httpx.AsyncClient(timeout=120, follow_redirects=True) as client:
     downloader = SuviDownloader(client, spacecraft=19)
-    downloads = await downloader.download(SuviChannel.FE093, timedelta(minutes=30))
+    bundles = await downloader.list_bundles(SuviChannel.FE131, timedelta(hours=6))  # newest first
+    with tempfile.TemporaryFile() as archive:
+        await downloader.download_bundle(bundles[0], archive)
+        frames = extract_long_frames(archive, bundles[0])  # blocking: use asyncio.to_thread
 
-for download in downloads:
-    print(download.file.name, download.file.exposure, len(download.content))
+for frame in frames:  # oldest first
+    print(frame.file.name, len(frame.content))
 ```
 
-The caller owns the HTTP client. That is deliberate: one client can serve several channels in the
-same job, and its timeouts stay in one place instead of being buried in this module.
+The caller owns the HTTP client, so one client can serve several channels and its timeouts stay in
+one place.
 
-### Parameters
+| Parameter    | Default         | Meaning                                                     |
+| ------------ | --------------- | ----------------------------------------------------------- |
+| `channel`    | required        | The passband, as a `SuviChannel`                            |
+| `spacecraft` | `19`            | GOES 16, 17, 18 or 19. Anything else raises `ValueError`    |
+| `lookback`   | `timedelta(6h)` | How far back from now to look (`list_bundles`)              |
+| `now`        | the clock       | Injectable end of the window; the tests use it to pin a day |
 
-| Parameter    | Default            | Meaning                                                     |
-| ------------ | ------------------ | ----------------------------------------------------------- |
-| `channel`    | required           | The passband, as a `SuviChannel`                            |
-| `spacecraft` | `19`               | GOES 16, 17, 18 or 19. Anything else raises `ValueError`    |
-| `lookback`   | `timedelta(10min)` | How far back from now to look                               |
-| `exposure`   | `'long'`           | `'long'`, `'short'` or `'both'`                             |
-| `limit`      | `1`                | How many of the most recent frames to download              |
-| `now`        | the clock          | Injectable end of the window; the tests use it to pin a day |
+`list_bundles` lists, parses and filters keys; it returns the highest version of each hour. It does
+not download. `SuviBundle` is built from the key alone (name, URL, channel, spacecraft, start, end,
+version). A key that is not a bundle is skipped, not raised on.
 
-### Listing without downloading
+## Reading a bundle safely
 
-`list_recent()` does everything `download()` does except fetch the bytes, and `fetch()` then
-downloads one frame you picked out of that list. Use the pair whenever you want to decide something
-from the metadata first — that is what `suvi_pipeline.py` does, so a job with nothing in its window
-reports it without spending a request.
+A bundle is untrusted input.
 
-```python
-available = await downloader.list_recent(SuviChannel.HE303, timedelta(minutes=30))
-if available:
-    download = await downloader.fetch(available[0])
-```
+- `download_bundle` streams into the file you pass and rewinds it. `Content-Length` is checked up
+  front and the running total while streaming, against `MAX_BUNDLE_BYTES` (256 MiB).
+- `extract_long_frames` opens the file with `tarfile` in `r:gz` mode and reads members **only**
+  through `extractfile`; it never calls `extract` or `extractall`, so nothing is written to disk and
+  a hostile member name cannot escape a directory.
+- A member is kept only if it is a regular file, at most `MAX_FILE_BYTES` (16 MiB), a long
+  exposure, and its name parses for the bundle's own channel and spacecraft. Anything else is
+  skipped.
+- A truncated or garbage archive (any tar, gzip, zlib, EOF or OS error) becomes
+  `ValueError("Corrupt SUVI bundle: ...")`.
+- Each frame's `url` is `<bundle url>#<member name>`, which is what ends up in
+  `suvi_frames.source_url`: the bundle it came from plus the member inside it.
+- The listing XML is parsed with the standard library's `xml.etree` (not `defusedxml`): the host is
+  NOAA's own and pages are capped at 4 MiB and 20 pages.
 
-Both return frames **most recent first**, so `[0]` is the latest image.
+## The archive lags about 73 minutes
 
-## What a frame tells you
-
-`SuviFile` is built entirely from the archive's own file name, with no need to open the FITS:
-
-```python
-SuviFile(
-    name='OR_SUVI-L1b-Fe093_G19_s20262610344072_e20262610344082_c20262610344250.fits.gz',
-    url='https://data.ngdc.noaa.gov/.../suvi-l1b-fe094/2026/09/18/OR_SUVI-L1b-Fe093_G19_s....gz',
-    channel=SuviChannel.FE093,
-    spacecraft=19,
-    start=datetime(2026, 9, 18, 3, 44, 7, 200000, tzinfo=UTC),
-    end=datetime(2026, 9, 18, 3, 44, 8, 200000, tzinfo=UTC),
-    exposure='long',
-)
-```
-
-The stamps are `YYYYJJJHHMMSSt`, where the trailing digit is tenths of a second. Exposure comes from
-the gap between them: one second is a long exposure, zero a short one. A name that parses to
-anything else is skipped rather than raised on, because a directory listing also carries sort links,
-parent links and the occasional stray file.
-
-## The channel trap
-
-The channel token in the file name and the directory it lives in **do not match for two channels**:
-
-| `SuviChannel` | Directory        | Token in file names |
-| ------------- | ---------------- | ------------------- |
-| `FE093`       | `suvi-l1b-fe094` | `Fe093`             |
-| `FE131`       | `suvi-l1b-fe131` | `Fe131`             |
-| `FE171`       | `suvi-l1b-fe171` | `Fe171`             |
-| `FE195`       | `suvi-l1b-fe195` | `Fe195`             |
-| `FE284`       | `suvi-l1b-fe284` | `Fe284`             |
-| `HE303`       | `suvi-l1b-he304` | `He303`             |
-
-GOES-19 writes `Fe093` and `He303` into directories still named after the wavelengths the earlier
-spacecraft used. The enum carries both spellings, so `list_recent()` can drop a frame whose name
-disagrees with the channel that was asked for. Never build one of these paths by lowercasing the
-channel value.
-
-## The archive lags about 15 minutes
-
-NOAA publishes L1b frames well after they are observed. A 10 minute window is often **empty**:
-measured at 03:57 UTC, the most recent Fe093 frame was from 03:44 — a lag of 13 minutes. That is the
-archive's publication delay, not a failure, and an empty window is a normal answer rather than an
-error.
-
-Two consequences:
-
-- Use a lookback of 30 minutes or more if the job has to come back with an image.
-- Handle the empty list. `download()` returns `[]` and does not raise.
+A bundle appears about 73 minutes after its hour ends (measured 2026-12-02), so the most recent one
+or two hours of a day have no frames yet. That is publication delay, not a failure. The pipeline
+therefore runs after :13 each hour (see [`suvi-pipeline.md`](suvi-pipeline.md#schedule-and-publication-lag)),
+and a user picking today in `/datos` sees the last hour or two empty.
 
 ## Windows that cross midnight
 
-The archive stores one directory per UTC day, so a window spanning midnight covers two of them.
-`day_urls()` enumerates every day the window touches and `list_recent()` lists them concurrently. A
-day the archive does not have answers 404 and is skipped; any other HTTP error propagates as
-`httpx.HTTPStatusError` and fails the job.
-
-## Limits
-
-Both the directory listing and the frame are streamed and abandoned the moment they cross a ceiling
-(`MAX_LISTING_BYTES`, 8 MB; `MAX_FILE_BYTES`, 16 MB), so an unexpectedly huge response never lands
-on the heap in full. A real compressed frame is 1–2 MB.
+One directory per UTC day means a window spanning midnight covers two of them. `day_prefixes()`
+enumerates every day the window touches and `list_bundles()` lists each. Bundles are filed by the
+day they start, so the 23:00-00:00 bundle is in the earlier day. A listing error of any kind
+propagates and fails the job.
 
 ## Testing against it
 
-`apps/worker/tests/test_suvi.py` never touches the network. The parsing is pure, and the client is
-driven with `httpx.MockTransport` plus a fixed `now`:
-
-```python
-def handler(request: httpx.Request) -> httpx.Response:
-    if str(request.url).endswith('/'):
-        return httpx.Response(200, text=f'<a href="{NAME}">{NAME}</a>')
-    return httpx.Response(200, content=b'fits-bytes')
-
-async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-    files = await SuviDownloader(client).list_recent(SuviChannel.FE093, now=NOW)
-```
-
-Pass `now=` rather than freezing the clock, and name frames with real archive file names — the
-spelling is the thing under test.
+`apps/worker/tests/test_s3_archive.py` and `test_suvi.py` never touch the network. Listings are
+served with `httpx.MockTransport` (`respx` is not used) and bundles are built in memory with
+`tarfile`; pass `now=` rather than freezing the clock, and name members with real archive file
+names, since the spelling is the thing under test. `test_suvi_pipeline.py` serves whole bundles of
+real gzipped FITS files and mocks only the catalogue and the preview upload.
 
 ## Persisting a frame
 
-`apps/worker/app/processors/suvi_pipeline.py` does not stop at the download. Once a frame is
-fetched, it is gunzipped and opened with astropy (off the event loop — see below), and its header
+`apps/worker/app/processors/suvi_pipeline.py` does not stop at the download. Once a bundle's long
+frames are read, each is gunzipped and opened with astropy (off the event loop — see below), and its header
 is handed to `apps/worker/app/services/process_headers.py`'s `ProcessHeaders`, which splits it into
 its two natural homes:
 
@@ -229,4 +196,5 @@ reachable.
 The client, `apps/worker/app/processors/suvi_pipeline.py` and `suvi_preview.py` are all wired
 up: `suvi-pipeline` is registered in `packages/contracts/src/jobs.ts`,
 `apps/worker/app/models/jobs.py` has `SuviPipelinePayload`, and `app/registry.py` routes the job to
-`suvi_pipeline.run`. The payload is `channel`, `spacecraft` and `lookbackMinutes`.
+`suvi_pipeline.run`. The payload is `channel`, `spacecraft` and `lookbackHours`; see
+[`suvi-pipeline.md`](suvi-pipeline.md) for the schedule and the run.

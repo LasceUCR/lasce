@@ -26,64 +26,68 @@ export interface Schedule<K extends JobName = JobName> {
  * Switching between the two does not touch a single processor.
  */
 export const schedules: Schedule[] = [
+  // NOAA publishes one SUVI bundle per channel per hour, about 73 minutes after the hour ends, so
+  // nothing exists before :13. Each channel runs twice an hour (a retry for a bundle that was still
+  // incomplete), two minutes apart from the next, and avoids the minutes the other pipelines use
+  // (20, 25, 35, 40, 45).
   {
     id: 'suvi-pipeline-fe093',
     name: 'suvi-pipeline',
-    cron: '*/1 * * * *',
+    cron: '16,46 * * * *',
     data: {
       channel: 'Fe093',
       spacecraft: 19,
-      lookbackMinutes: 30,
+      lookbackHours: 6,
     },
   },
   {
     id: 'suvi-pipeline-fe131',
     name: 'suvi-pipeline',
-    cron: '*/1 * * * *',
+    cron: '18,48 * * * *',
     data: {
       channel: 'Fe131',
       spacecraft: 19,
-      lookbackMinutes: 30,
+      lookbackHours: 6,
     },
   },
   {
     id: 'suvi-pipeline-fe171',
     name: 'suvi-pipeline',
-    cron: '*/1 * * * *',
+    cron: '21,51 * * * *',
     data: {
       channel: 'Fe171',
       spacecraft: 19,
-      lookbackMinutes: 30,
+      lookbackHours: 6,
     },
   },
   {
     id: 'suvi-pipeline-fe195',
     name: 'suvi-pipeline',
-    cron: '*/1 * * * *',
+    cron: '23,53 * * * *',
     data: {
       channel: 'Fe195',
       spacecraft: 19,
-      lookbackMinutes: 30,
+      lookbackHours: 6,
     },
   },
   {
     id: 'suvi-pipeline-fe284',
     name: 'suvi-pipeline',
-    cron: '*/1 * * * *',
+    cron: '27,57 * * * *',
     data: {
       channel: 'Fe284',
       spacecraft: 19,
-      lookbackMinutes: 30,
+      lookbackHours: 6,
     },
   },
   {
     id: 'suvi-pipeline-he303',
     name: 'suvi-pipeline',
-    cron: '*/1 * * * *',
+    cron: '29,59 * * * *',
     data: {
       channel: 'He303',
       spacecraft: 19,
-      lookbackMinutes: 30,
+      lookbackHours: 6,
     },
   },
   // NOAA publishes EXIS one file per day, around 04:20 UTC the next morning, and sometimes

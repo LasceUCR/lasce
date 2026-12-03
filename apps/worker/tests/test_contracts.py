@@ -56,7 +56,7 @@ EXAMPLES: dict[str, dict[str, Any]] = {
     "suvi-pipeline": {
         "channel": "Fe171",
         "spacecraft": 19,
-        "lookbackMinutes": 10,
+        "lookbackHours": 6,
     },
 }
 
