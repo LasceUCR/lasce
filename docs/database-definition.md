@@ -534,6 +534,9 @@ fields `value`, `valid`), not here. Differences:
 - `satellite` comes from the NetCDF `platform` attribute, upper-cased (`"g19"` → `"G19"`); the L2
   files have no `platform_ID`.
 - `product` is always `"GEOF"`.
+- `source_url` is the S3 object URL and `source_modified_at` the S3 `LastModified` from the
+  listing. A different value re-ingests, which catches the archive's re-upload of each day a week
+  later.
 - `version` looks like `"2-0-4"`, and `point_count` like
   `{"EPN-x": 1440, "EPN-y": 1440, "EPN-z": 1440, "total": 1440}`.
 
@@ -548,6 +551,8 @@ InfluxDB measurement (`ehis_flux`, `sgps_flux`, `mpsh_flux`; tags `satellite`, `
 - `satellite` is `"G19"`, from the NetCDF `platform_ID` attribute (EHIS) or the upper-cased
   `platform` attribute (SGPS, MPSH).
 - `product` is `"EHIS"`, `"SGPS"` or `"MPSH"`.
+- `source_url` is the S3 object URL and `source_modified_at` the S3 `LastModified` from the
+  listing; a different value re-ingests.
 - `version` looks like `"0-0-2"` (EHIS) or `"3-0-3"` (SGPS), and `point_count` has one entry per
   channel: 25 for EHIS, like `{"H:E1": 288, …, "ClNi:E5": 0}`, and 28 for SGPS, like
   `{"minus:P1": 1438, …, "plus:P11": 1438}`.

@@ -13,7 +13,8 @@ Postgres. The payload's `product` says which:
 MPSL is not ingested; see [Out of scope](#out-of-scope).
 
 It is a sibling of [`mag-pipeline`](mag-pipeline.md) and [`exis-pipeline`](exis-pipeline.md):
-same archive, same daily layout, same handling of republished days. Read those documents for the
+same daily layout, same handling of republished days, and the same S3 archive as MAG (EXIS still
+reads NGDC). Read those documents for the
 reasoning this one only summarises. Like `exis-pipeline`, one job serves several products and the
 schedule has one entry per product, so a failed run of one product never holds up another.
 
@@ -23,32 +24,49 @@ The SEISS products differ only in where NOAA files them, how a file is named, an
 decoded. Listing, the republished-day check, storing, withdrawing dropped readings and the
 catalogue row are the same for all of them, so they are written once:
 
-| Concern                                           | Owner                                                                    |
-| ------------------------------------------------- | ------------------------------------------------------------------------ |
-| Listing and fetching NGDC directories, month walk | `app/clients/ngdc.py` (shared with EXIS and MAG)                         |
-| Each product's directory and file names           | `app/clients/seiss.py` (`SeissProduct`, `SeissDownloader`)               |
-| The netCDF lock, quality masks, time helpers      | `app/clients/netcdf.py` (shared with EXIS and MAG)                       |
-| Decoding one product's file                       | `app/services/seiss/ehis.py`, `app/services/seiss/sgps.py`               |
-| Which decoder and measurement a product uses      | `DECODERS` in `app/services/seiss/__init__.py`                           |
-| Storing any product's readings and catalogue row  | `app/services/seiss/readings.py` (`SeissReadings`)                       |
-| Reading it back for `/datos`                      | `apps/web/app/services/scientific-data/{ehis,sgps}ReadingsDataSource.ts` |
+| Concern                                          | Owner                                                                    |
+| ------------------------------------------------ | ------------------------------------------------------------------------ |
+| Listing and downloading from the S3 archive      | `app/clients/s3_archive.py` (shared with MAG and SUVI)                   |
+| Month walk, version choice, spacecraft check     | `app/clients/ngdc.py` helpers (shared with EXIS and MAG)                 |
+| Each product's folder and file names             | `app/clients/seiss.py` (`SeissProduct`, `SeissDownloader`)               |
+| The netCDF lock, quality masks, time helpers     | `app/clients/netcdf.py` (shared with EXIS and MAG)                       |
+| Decoding one product's file                      | `app/services/seiss/ehis.py`, `app/services/seiss/sgps.py`               |
+| Which decoder and measurement a product uses     | `DECODERS` in `app/services/seiss/__init__.py`                           |
+| Storing any product's readings and catalogue row | `app/services/seiss/readings.py` (`SeissReadings`)                       |
+| Reading it back for `/datos`                     | `apps/web/app/services/scientific-data/{ehis,sgps}ReadingsDataSource.ts` |
 
-Adding a product means a `SeissProduct` member (directory and file pattern), a decoder module and
+Adding a product means a `SeissProduct` member (folder and file pattern), a decoder module and
 its `DECODERS` entry, the product in the payload enum on both sides, a schedule entry, and a web
 reader routed in `scientific-data/index.ts`.
 
 ## The files
 
+The files live in NOAA's S3 archive, `https://archive.data.noaa.gov/satellite-spaceweather`, listed
+with `GET <base>?list-type=2&prefix=...` and downloaded with `GET <base>/<key>` (see
+[`mag-pipeline.md`](mag-pipeline.md#the-archive)). The folders under `GOES-R/GOES-19/SEISS/`:
+
+| Product | Folder                  | Example file name                           |
+| ------- | ----------------------- | ------------------------------------------- |
+| `EHIS`  | `seis-l1b-ehis`         | `ops_seis-l1b-ehis_g19_d20261114_v0-0-2.nc` |
+| `SGPS`  | `sgps-l2-avg1m`         | `sci_sgps-l2-avg1m_g19_d20261114_v3-0-4.nc` |
+| `MPSH`  | `mpsh-l2-avg1m_science` | `sci_mpsh-l2-avg1m_g19_d20261114_v2-0-3.nc` |
+
 ```
-goes19/l1b/seis-l1b-ehis/2026/10/ops_seis-l1b-ehis_g19_d20261014_v0-0-2.nc
-goes19/l2/data/sgps-l2-avg1m/2026/10/sci_sgps-l2-avg1m_g19_d20261027_v3-0-3.nc
+GOES-R/GOES-19/SEISS/sgps-l2-avg1m/2026/11/sci_sgps-l2-avg1m_g19_d20261114_v3-0-4.nc
 ```
 
-- One file per product per UTC day, in one directory per month; it lands around 04:30 UTC the
-  next morning.
+- One file per product per UTC day, in one prefix per month, so one listing page per month. The
+  listing carries each object's `LastModified`, so no request per file is needed.
+- **SEISS is not uploaded daily.** It is copied to the archive in batches: all 30 days of
+  November 2026, for every product, appeared in one batch on 2026-12-02 around 20:19 UTC, and
+  July to October on 2026-11-12 and 2026-11-14. There were no December files yet. The newest day
+  can therefore be weeks old, so the schedule's lookback is **45 days**: a window shorter than the
+  gap between two batches would find nothing and the pipeline would idle. A 45-day window touches
+  two or three month prefixes, so an idle run is two or three listings.
 - EHIS is about 300 KB a day; SGPS 0.4 MB (2.5 MB for the late-2024 versions); MPSH 1 MB.
-- NOAA can republish a day under the same name (newer `Last-Modified`) or a higher `_vX-Y-Z`, and
-  does rewrite older days after newer ones appear.
+- NOAA can publish a higher `_vX-Y-Z` or re-upload a day under the same name (newer
+  `LastModified`). SGPS 2026-11-06 to 10 exist as both `v3-0-3` and `v3-0-4`; the highest version
+  wins.
 - NOAA publishes **no L2 product for EHIS**, so its L1b daily aggregation is read. SGPS is read
   from NOAA's L2 one-minute averages, which replace CITIC's per-granule L1b files that
   `query-goes-archive` used to download on demand.
@@ -61,11 +79,11 @@ Defined once in `packages/contracts/src/jobs.ts` and mirrored in `apps/worker/ap
 | -------------- | -------------------------- | ------- | ---------------------------------------------------------------- |
 | `product`      | `EHIS` \| `SGPS` \| `MPSH` | —       | Which SEISS product to ingest                                    |
 | `spacecraft`   | `16`–`19`                  | `19`    | GOES satellite number                                            |
-| `lookbackDays` | `int`, 1–31                | `3`     | How many days before today to consider                           |
+| `lookbackDays` | `int`, 1–62                | `45`    | How many days before today to consider                           |
 | `date`         | ISO date, optional         | —       | Ingest exactly this day instead (backfill); ignores the lookback |
 
 `packages/jobs/src/schedules.ts` fires EHIS **every hour at minute 35**, SGPS **at minute 40** and MPSH **at minute 45**,
-after MAG, each with a 3-day lookback.
+after MAG, each with a 45-day lookback.
 
 To backfill:
 
@@ -78,8 +96,8 @@ curl -X POST http://localhost:3000/api/jobs/seiss-pipeline/trigger \
 ## The stages of `run()`
 
 ```
-list_recent()/list_day()  ──►  modified_at() vs catalogue  ──►  fetch()  ──►  decode()  ──►  persist()
-   (month listings)              (HEAD, newest day first)       (bytes)   (the product's)  (Influx, then Postgres)
+list_recent()/list_day()  ──►  LastModified vs catalogue  ──►  fetch()  ──►  decode()  ──►  persist()
+   (month listings)            (from the listing, newest first)  (bytes)   (the product's)  (Influx, then Postgres)
 ```
 
 1. **List, don't download.** Every month directory the window touches is listed; the highest
@@ -171,8 +189,8 @@ Five electron and five proton telescopes (`T1`–`T5`, each its own viewing dire
 | `electron:T1:E1` … `electron:T5:E10` | `AvgDiffElectronFlux` | `electrons/(cm^2 sr keV s)` |
 | `proton:T1:E1` … `proton:T5:E11`     | `AvgDiffProtonFlux`   | `protons/(cm^2 sr keV s)`   |
 
-The archive has two MPSH directories. `mpsh-l2-avg1m` stopped being updated in January 2026, so
-`mpsh-l2-avg1m_science` (same variables) is read. The file must say `platform = "g19"` and carry a
+The archive has two MPSH folders. `mpsh-l2-avg1m` stopped being updated in January 2026, so
+`mpsh-l2-avg1m_science` (same variables) is read; this was verified on the S3 archive. The file must say `platform = "g19"` and carry a
 title naming `SEISS/MPS-HI` one-minute averages. The quality rule is the SGPS one, with the
 `DiffElectronValidL1bSamplesInAvg` and `DiffProtonValidL1bSamplesInAvg` counts. The integral
 electron channel (> 2 MeV) is not stored.
@@ -188,10 +206,10 @@ NOAA itself writes fill into the highest electron band when it has too few count
   "spacecraft": 19,
   "file": {
     "name": "sci_sgps-l2-avg1m_g19_d20261027_v3-0-3.nc",
-    "url": "https://data.ngdc.noaa.gov/.../sgps-l2-avg1m/2026/10/sci_sgps-l2-avg1m_g19_d20261027_v3-0-3.nc",
+    "url": "https://archive.data.noaa.gov/satellite-spaceweather/GOES-R/GOES-19/SEISS/sgps-l2-avg1m/2026/10/sci_sgps-l2-avg1m_g19_d20261027_v3-0-4.nc",
     "day": "2026-10-27",
-    "version": "3-0-3",
-    "modifiedAt": "2026-10-28T04:34:12+00:00",
+    "version": "3-0-4",
+    "modifiedAt": "2026-11-12T20:19:44+00:00",
     "bytes": 412646,
   },
   "available": 3,
@@ -220,7 +238,7 @@ says how many it draws. A day never ingested is an empty series.
 ## Out of scope
 
 - **MPSL.** NOAA publishes **no L2 one-minute product** for MPS-LO (`mpsl-l2-avg1m` does not
-  exist); only an L1b daily aggregation of about 220 MB a day. Ingesting it needs its own channel
+  exist); only an L1b daily aggregation of 220 to 245 MB a day. Ingesting it needs its own channel
   catalogue and a decision on averaging, so it stays pending on `/datos`.
 - **EHIS Be–Cu elements, SGPS alphas and the MPSH integral electron channel.** Adding them means channels in the decoder and
   parameters in the catalogue.

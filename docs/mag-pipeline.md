@@ -14,8 +14,9 @@ UTC day per job, into InfluxDB, and records the day in Postgres:
 The channel codes are the parameter codes the `/datos` explorer already uses
 (`apps/web/app/lib/scientific-data.ts`), so the chart asks for exactly the series a user picked.
 
-It is a sibling of [`exis-pipeline`](exis-pipeline.md): same archive, same daily layout, same
-handling of republished days. Read that document for the reasoning this one only summarises.
+It is a sibling of [`exis-pipeline`](exis-pipeline.md): same daily layout, same handling of
+republished days. Unlike EXIS, it reads NOAA's **S3 archive**, not NGDC. Read that document for the
+reasoning this one only summarises.
 
 ## Why NOAA's L2 1-minute product
 
@@ -23,31 +24,47 @@ handling of republished days. Read that document for the reasoning this one only
 file per minute; at about 3.4 s per download, four at a time, the form's default 00:00–23:59 query
 fetched about 1 440 files and took about 20 minutes, close to the job's 30-minute timeout.
 
-NOAA's NGDC archive (the one EXIS already uses) publishes MAG three ways for GOES-19:
+NOAA's S3 archive of GOES space weather data publishes MAG four ways for GOES-19, each in its own
+folder under `GOES-R/GOES-19/MAG/`:
 
-| Directory               | Cadence | Size per day | Notes                                      |
-| ----------------------- | ------- | ------------ | ------------------------------------------ |
-| `l1b/mag-l1b-flat`      | 10 Hz   | ~156 MB      | about 3.5 M points a day for four channels |
-| `l2/data/magn-l2-hires` | 10 Hz   | ~185 MB      | same cadence, L2                           |
-| `l2/data/magn-l2-avg1m` | 1 min   | ~1.2 MB      | **ingested**                               |
+| Folder          | Cadence | Size per day | Notes                                      |
+| --------------- | ------- | ------------ | ------------------------------------------ |
+| `mag-l1b-flat`  | 10 Hz   | ~156 MB      | about 3.5 M points a day for four channels |
+| `magn-l2-hires` | 10 Hz   | ~185 MB      | same cadence, L2                           |
+| `magn-l2-avg1m` | 1 min   | ~1.2 MB      | **ingested**                               |
+| `magn-l2-model` | n/a     | n/a          | model field, not ingested                  |
 
 A chart never shows more than 360 points, so 1 440 one-minute averages a day already exceed what
 it can draw, at about 1 % of the download. A full-resolution product can be added later as its
 own job if a use for it appears.
 
+## The archive
+
+The bucket sits behind CloudFront at `https://archive.data.noaa.gov/satellite-spaceweather` and
+needs no credentials. `GET <base>?list-type=2&prefix=<key prefix>` answers with an S3
+`ListObjectsV2` XML page, and `GET <base>/<key>` downloads an object. Keys look like:
+
 ```
-goes19/l2/data/magn-l2-avg1m/2026/10/dn_magn-l2-avg1m_g19_d20261014_v2-0-4.nc
+GOES-R/GOES-19/MAG/magn-l2-avg1m/2026/11/dn_magn-l2-avg1m_g19_d20261114_v2-0-4.nc
 ```
 
-- One file per UTC day, in one directory per month; it lands around 04:00 UTC the next morning.
-- NOAA can republish a day under the same name (newer `Last-Modified`) or a higher `_vX-Y-Z`.
+- One file per UTC day, in one prefix per month, so one listing page per month. Listing a prefix
+  that does not exist answers 200 with no entries, not an error.
+- The file names are the same as on NGDC.
+- Each day is uploaded around **02:16 UTC at D+1**, and **uploaded again under the same name
+  around 03:35 UTC at D+7**. Both uploads are ingested: the second carries a newer `LastModified`.
+- NOAA can also publish a higher `_vX-Y-Z`; the highest version of a day wins.
+- Each listing entry carries `LastModified`, `ETag` and `Size`, so change detection needs no
+  request per file. CloudFront caches listings for a few minutes, so a new file can take that long
+  to show up.
 
 ## Who owns what
 
 | Concern                                              | Owner                                                            |
 | ---------------------------------------------------- | ---------------------------------------------------------------- |
-| Listing and fetching NGDC directories, month walk    | `app/clients/ngdc.py` (shared with EXIS and SEISS)               |
-| MAG file names, `Last-Modified`                      | `app/clients/mag.py` (`MagDownloader`)                           |
+| Listing and downloading from the S3 archive          | `app/clients/s3_archive.py` (shared with SEISS and SUVI)         |
+| Month walk, version choice, spacecraft check         | `app/clients/ngdc.py` helpers (shared with EXIS and SEISS)       |
+| MAG file names, `LastModified`, the window           | `app/clients/mag.py` (`MagDownloader`)                           |
 | The netCDF lock, quality mask, time and JSON helpers | `app/clients/netcdf.py` (shared with EXIS)                       |
 | Decoding every channel, storing it                   | `app/services/mag_readings.py`                                   |
 | Reading it back for `/datos`                         | `apps/web/app/services/scientific-data/magReadingsDataSource.ts` |
@@ -59,12 +76,13 @@ Defined once in `packages/contracts/src/jobs.ts` and mirrored in `apps/worker/ap
 | Field          | Type               | Default | Meaning                                                          |
 | -------------- | ------------------ | ------- | ---------------------------------------------------------------- |
 | `spacecraft`   | `16`–`19`          | `19`    | GOES satellite number                                            |
-| `lookbackDays` | `int`, 1–31        | `3`     | How many days before today to consider                           |
+| `lookbackDays` | `int`, 1–62        | `10`    | How many days before today to consider                           |
 | `date`         | ISO date, optional | —       | Ingest exactly this day instead (backfill); ignores the lookback |
 
 There is no `product` field: the job has one product. `packages/jobs/src/schedules.ts` fires it
-**every hour at minute 25**, five minutes after EXIS, with a 3-day lookback. When nothing changed,
-a run costs one listing plus one `HEAD` per day in the window.
+**every hour at minute 25**, five minutes after EXIS, with a 10-day lookback, which covers the
+D+7 re-upload. When nothing changed, a run costs one or two listings (one per month in the window)
+and no `HEAD`.
 
 To backfill:
 
@@ -77,14 +95,14 @@ curl -X POST http://localhost:3000/api/jobs/mag-pipeline/trigger \
 ## The stages of `run()`
 
 ```
-list_recent()/list_day()  ──►  modified_at() vs catalogue  ──►  fetch()  ──►  decode()  ──►  persist()
-   (month listings)              (HEAD, newest day first)       (bytes)     (4 channels)   (Influx, then Postgres)
+list_recent()/list_day()  ──►  LastModified vs catalogue  ──►  fetch()  ──►  decode()  ──►  persist()
+   (month listings)            (from the listing, newest first)   (bytes)    (4 channels)   (Influx, then Postgres)
 ```
 
-1. **List, don't download.** Every month directory the window touches is listed; the highest
+1. **List, don't download.** Every month prefix the window touches is listed; the highest
    version of each day is kept, newest day first. An empty window returns `file: null`.
 2. **Find the first changed day**, exactly as EXIS does: a name never ingested, or one whose
-   `Last-Modified` differs from the recorded `source_modified_at`. If none, `skipped: true`.
+   `LastModified` (from the listing) differs from the recorded `source_modified_at`. If none, `skipped: true`.
    **One file per run**; a backlog clears over the next hourly runs.
 3. **Decode off the event loop**, under the netCDF lock. The file must say
    `platform = "g19"` (the L2 files have no `platform_ID`) and carry a title naming the
@@ -113,10 +131,10 @@ Progress is reported at `25 → 50 → 75 → 100`.
   "spacecraft": 19,
   "file": {
     "name": "dn_magn-l2-avg1m_g19_d20261014_v2-0-4.nc",
-    "url": "https://data.ngdc.noaa.gov/.../magn-l2-avg1m/2026/10/dn_magn-l2-avg1m_g19_d20261014_v2-0-4.nc",
+    "url": "https://archive.data.noaa.gov/satellite-spaceweather/GOES-R/GOES-19/MAG/magn-l2-avg1m/2026/10/dn_magn-l2-avg1m_g19_d20261014_v2-0-4.nc",
     "day": "2026-10-14",
     "version": "2-0-4",
-    "modifiedAt": "2026-10-15T04:02:00+00:00",
+    "modifiedAt": "2026-10-15T02:16:07+00:00",
     "bytes": 1209954,
   },
   "available": 3,
@@ -127,9 +145,14 @@ Progress is reported at `25 → 50 → 75 → 100`.
 }
 ```
 
-`file`, `fileId` and `points` are `null` together when the window was empty or `skipped` is
+`url` is the S3 object URL and `modifiedAt` the S3 `LastModified`. `file`, `fileId` and `points`
+are `null` together when the window was empty or `skipped` is
 `true`. On the real 2026-10-14 GOES-19 file every one of the 1 440 reports passed both quality
 flags.
+
+After the move from NGDC to S3, the recorded `source_modified_at` values are NGDC's, so each day in
+the window differs from the S3 timestamp and is **ingested once more** (one per hourly run). The
+readings are the same; the catalogue row then carries the S3 URL and timestamp.
 
 ## How `/datos` reads it
 
