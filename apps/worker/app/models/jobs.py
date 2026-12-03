@@ -58,7 +58,7 @@ class MagPipelinePayload(JobPayload):
     """Ingest one daily MAG L2 1-minute file; without ``date``, the newest day in the lookback."""
 
     spacecraft: int = Field(default=19)
-    lookback_days: int = Field(alias="lookbackDays", ge=1, le=31, default=3)
+    lookback_days: int = Field(alias="lookbackDays", ge=1, le=62, default=10)
     date: date_type | None = None
 
 
@@ -67,5 +67,5 @@ class SeissPipelinePayload(JobPayload):
 
     product: Literal["EHIS", "SGPS", "MPSH"]
     spacecraft: int = Field(default=19)
-    lookback_days: int = Field(alias="lookbackDays", ge=1, le=31, default=3)
+    lookback_days: int = Field(alias="lookbackDays", ge=1, le=62, default=45)
     date: date_type | None = None
