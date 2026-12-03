@@ -113,20 +113,22 @@ export const schedules: Schedule[] = [
       lookbackDays: 3,
     },
   },
-  // NOAA publishes the MAG 1-minute file once per day, around 04:00 UTC the next morning, and
-  // sometimes republishes a day. Hourly, five minutes after EXIS so the two do not share a minute.
+  // The S3 archive receives each MAG day around 02:16 UTC the next morning and re-uploads it
+  // under the same name a week later (~03:35 UTC), so the window is 10 days. Hourly, five minutes
+  // after EXIS so the two do not share a minute. An idle run is one or two listings, no HEAD.
   {
     id: 'mag-pipeline-geof',
     name: 'mag-pipeline',
     cron: '25 * * * *',
     data: {
       spacecraft: 19,
-      lookbackDays: 3,
+      lookbackDays: 10,
     },
   },
-  // NOAA publishes each SEISS daily file around 04:30 UTC the next morning, and sometimes
-  // republishes a day. One entry per product, so a failed run of one never holds up another, each
-  // hourly on its own minute after MAG so the daily pipelines do not share a minute.
+  // SEISS is copied to the S3 archive in irregular batches, sometimes over a month late (all of
+  // November arrived on 2 December), so the window is 45 days. One entry per product, so a failed
+  // run of one never holds up another, each hourly on its own minute after MAG so the daily
+  // pipelines do not share a minute.
   {
     id: 'seiss-pipeline-ehis',
     name: 'seiss-pipeline',
@@ -134,7 +136,7 @@ export const schedules: Schedule[] = [
     data: {
       product: 'EHIS',
       spacecraft: 19,
-      lookbackDays: 3,
+      lookbackDays: 45,
     },
   },
   {
@@ -144,7 +146,7 @@ export const schedules: Schedule[] = [
     data: {
       product: 'SGPS',
       spacecraft: 19,
-      lookbackDays: 3,
+      lookbackDays: 45,
     },
   },
   {
@@ -154,7 +156,7 @@ export const schedules: Schedule[] = [
     data: {
       product: 'MPSH',
       spacecraft: 19,
-      lookbackDays: 3,
+      lookbackDays: 45,
     },
   },
 ]

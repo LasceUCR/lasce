@@ -1,4 +1,4 @@
-import { suviPipelinePayload } from '@lasce/contracts'
+import { seissPipelinePayload, suviPipelinePayload } from '@lasce/contracts'
 import { describe, expect, test } from 'vitest'
 
 import { schedules } from './schedules'
@@ -56,16 +56,23 @@ describe('schedules', () => {
   test('MAG ingests GOES-19 hourly at minute 25', () => {
     expect(mag).toHaveLength(1)
     expect(mag[0]?.cron).toBe('25 * * * *')
-    expect(mag[0]?.data).toEqual({ spacecraft: 19, lookbackDays: 3 })
+    expect(mag[0]?.data).toEqual({ spacecraft: 19, lookbackDays: 10 })
   })
 
   // NOAA publishes one file per SEISS product per day; docs/seiss-pipeline.md promises each product
   // hourly on its own minute.
   test('SEISS ingests each GOES-19 product hourly on its own minute', () => {
     expect(seiss.map((schedule) => [schedule.cron, schedule.data])).toEqual([
-      ['35 * * * *', { product: 'EHIS', spacecraft: 19, lookbackDays: 3 }],
-      ['40 * * * *', { product: 'SGPS', spacecraft: 19, lookbackDays: 3 }],
-      ['45 * * * *', { product: 'MPSH', spacecraft: 19, lookbackDays: 3 }],
+      ['35 * * * *', { product: 'EHIS', spacecraft: 19, lookbackDays: 45 }],
+      ['40 * * * *', { product: 'SGPS', spacecraft: 19, lookbackDays: 45 }],
+      ['45 * * * *', { product: 'MPSH', spacecraft: 19, lookbackDays: 45 }],
     ])
+  })
+
+  // SEISS reaches the archive in batches, up to a month or more late; a short window never sees it.
+  test('SEISS looks back far enough to catch a late batch', () => {
+    for (const schedule of seiss) {
+      expect(seissPipelinePayload.parse(schedule.data).lookbackDays).toBeGreaterThanOrEqual(35)
+    }
   })
 })

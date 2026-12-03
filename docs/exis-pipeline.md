@@ -38,12 +38,12 @@ L1b.
 
 ## Who owns what
 
-| Concern                                         | Owner                                                      |
-| ----------------------------------------------- | ---------------------------------------------------------- |
-| Listing and fetching NGDC directories           | `app/clients/ngdc.py` (shared with MAG and SEISS)          |
-| EXIS file names, month windows, `Last-Modified` | `app/clients/exis.py` (`ExisDownloader`)                   |
-| The netCDF lock, XRS primary-detector selection | `app/clients/netcdf.py` (shared with `query-goes-archive`) |
-| Decoding every channel, storing it              | `app/services/exis_readings.py`                            |
+| Concern                                         | Owner                                                                         |
+| ----------------------------------------------- | ----------------------------------------------------------------------------- |
+| Listing and fetching NGDC directories           | `app/clients/ngdc.py` (only EXIS reads NGDC; MAG and SEISS reuse its helpers) |
+| EXIS file names, month windows, `Last-Modified` | `app/clients/exis.py` (`ExisDownloader`)                                      |
+| The netCDF lock, XRS primary-detector selection | `app/clients/netcdf.py` (shared with `query-goes-archive`)                    |
+| Decoding every channel, storing it              | `app/services/exis_readings.py`                                               |
 
 ## The request: `ExisPipelinePayload`
 

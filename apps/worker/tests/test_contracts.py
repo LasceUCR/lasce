@@ -44,13 +44,13 @@ EXAMPLES: dict[str, dict[str, Any]] = {
     },
     "mag-pipeline": {
         "spacecraft": 19,
-        "lookbackDays": 3,
+        "lookbackDays": 10,
         "date": "2026-10-14",
     },
     "seiss-pipeline": {
         "product": "SGPS",
         "spacecraft": 19,
-        "lookbackDays": 3,
+        "lookbackDays": 45,
         "date": "2026-10-14",
     },
     "suvi-pipeline": {
@@ -103,3 +103,11 @@ def test_model_rejects_unknown_fields(job_name: str) -> None:
 
     with pytest.raises(ValidationError):
         model.model_validate(payload)
+
+
+def test_seiss_lookback_accepts_62_days_and_rejects_63() -> None:
+    model: type[JobPayload] = REGISTRY["seiss-pipeline"].payload_model
+
+    assert model.model_validate({"product": "SGPS", "lookbackDays": 62})
+    with pytest.raises(ValidationError):
+        model.model_validate({"product": "SGPS", "lookbackDays": 63})
