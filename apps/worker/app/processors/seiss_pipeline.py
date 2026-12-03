@@ -8,11 +8,13 @@ ingest, skips a day already ingested, and reports progress. Each product has
 its own schedule, so a failed run of one never holds up another. See
 `docs/seiss-pipeline.md`.
 
-NOAA publishes the files one day at a time, about a day late, and sometimes
-republishes a day. So, exactly as ``exis-pipeline`` and ``mag-pipeline`` do,
+NOAA copies the files to the archive in irregular batches, and sometimes
+re-uploads a day. So, exactly as ``exis-pipeline`` and ``mag-pipeline`` do,
 each run walks the days in its window newest first and ingests the first one
-never ingested under its name, or whose ``Last-Modified`` differs from the
-recorded one.
+never ingested under its name, or whose ``LastModified`` differs from the
+recorded one. The S3 archive receives SEISS in batches, sometimes weeks late,
+so the window is long; a run still makes only one listing per month in it and
+no request per file, because the listing carries every ``LastModified``.
 """
 
 import asyncio
@@ -58,19 +60,19 @@ def _describe(file: SeissFile, modified_at: datetime | None, size: int) -> dict[
 
 
 async def _first_changed(
-    downloader: SeissDownloader, readings: SeissReadings, available: list[SeissFile]
+    readings: SeissReadings, available: list[SeissFile]
 ) -> tuple[SeissFile, datetime | None] | None:
-    """The newest file never ingested under its name, or whose ``Last-Modified``
-    differs from the one recorded. A file sent without ``Last-Modified`` is
-    ingested once and then left alone (see ``exis_pipeline._first_changed``).
+    """The newest file never ingested under its name, or whose ``LastModified``
+    (from the listing) differs from the one recorded. A file without a
+    timestamp is ingested once and then left alone (see
+    ``exis_pipeline._first_changed``).
     """
     for file in available:
-        modified_at = await downloader.modified_at(file)
         ingested = await readings.ingested(file)
         if ingested is None:
-            return file, modified_at
-        if modified_at is not None and modified_at != ingested.source_modified_at:
-            return file, modified_at
+            return file, file.modified_at
+        if file.modified_at is not None and file.modified_at != ingested.source_modified_at:
+            return file, file.modified_at
     return None
 
 
@@ -98,7 +100,7 @@ async def run(payload: SeissPipelinePayload, job: Any) -> dict[str, Any]:
             await job.updateProgress(100)
             return _result(payload, 0)
 
-        changed = await _first_changed(downloader, readings, available)
+        changed = await _first_changed(readings, available)
         if changed is None:
             log.info("seiss files unchanged", product=product.value, available=len(available))
             await job.updateProgress(100)
