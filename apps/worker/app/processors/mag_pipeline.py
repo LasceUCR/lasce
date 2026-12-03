@@ -9,7 +9,10 @@ day to ingest, skips a day already ingested, and reports progress. See
 NOAA publishes the file one day at a time, about a day late, and sometimes
 republishes a day. So, exactly as ``exis-pipeline`` does, each run walks the
 days in its window newest first and ingests the first one never ingested
-under its name, or whose ``Last-Modified`` differs from the recorded one.
+under its name, or whose ``LastModified`` differs from the recorded one. The
+S3 archive re-uploads each day a week after the first upload, which this
+catches. A run makes one listing per month in the window and no request per
+file: the listing already carries every ``LastModified``.
 """
 
 import asyncio
@@ -55,19 +58,19 @@ def _describe(file: MagFile, modified_at: datetime | None, size: int) -> dict[st
 
 
 async def _first_changed(
-    downloader: MagDownloader, readings: MagReadings, available: list[MagFile]
+    readings: MagReadings, available: list[MagFile]
 ) -> tuple[MagFile, datetime | None] | None:
-    """The newest file never ingested under its name, or whose ``Last-Modified``
-    differs from the one recorded. A file sent without ``Last-Modified`` is
-    ingested once and then left alone (see ``exis_pipeline._first_changed``).
+    """The newest file never ingested under its name, or whose ``LastModified``
+    (from the listing) differs from the one recorded. A file without a
+    timestamp is ingested once and then left alone (see
+    ``exis_pipeline._first_changed``).
     """
     for file in available:
-        modified_at = await downloader.modified_at(file)
         ingested = await readings.ingested(file)
         if ingested is None:
-            return file, modified_at
-        if modified_at is not None and modified_at != ingested.source_modified_at:
-            return file, modified_at
+            return file, file.modified_at
+        if file.modified_at is not None and file.modified_at != ingested.source_modified_at:
+            return file, file.modified_at
     return None
 
 
@@ -92,7 +95,7 @@ async def run(payload: MagPipelinePayload, job: Any) -> dict[str, Any]:
             await job.updateProgress(100)
             return _result(payload, 0)
 
-        changed = await _first_changed(downloader, readings, available)
+        changed = await _first_changed(readings, available)
         if changed is None:
             log.info("mag files unchanged", available=len(available))
             await job.updateProgress(100)
