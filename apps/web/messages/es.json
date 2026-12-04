@@ -2049,12 +2049,27 @@
       "timeRange": "Intervalo: {start} – {end} UTC",
       "guide": {
         "title": "Cómo leer esta gráfica",
-        "verticalTitle": "Eje vertical: flujo solar",
-        "verticalMeaning": "Indica la energía del Sol recibida por segundo y por metro cuadrado en la banda seleccionada. Cuanto más alta está la línea, mayor es el flujo.",
-        "unitMeaning": "W/m² significa vatios por metro cuadrado.",
-        "horizontalTitle": "Eje horizontal: tiempo",
-        "horizontalMeaning": "Indica cuándo se tomó cada medición. El tiempo avanza de izquierda a derecha. Las horas están en UTC (tiempo universal coordinado), una referencia horaria común para comparar observaciones.",
-        "logScaleMeaning": "{small} equivale a {decimal}. Pasar de {small} a {large} representa diez veces más flujo (escala logarítmica)."
+        "imageTitle": "Cómo leer estas imágenes",
+        "verticalTitle": "Eje vertical:",
+        "horizontalTitle": "Eje horizontal:",
+        "horizontalMeaning": "tiempo de izquierda a derecha, en UTC (tiempo universal coordinado).",
+        "wavelengthTitle": "Banda:",
+        "wavelengthMeaning": "longitud de onda en ángstroms (Å); 10 Å equivalen a 1 nanómetro.",
+        "captureTitle": "Fecha y hora:",
+        "captureMeaning": "momento de captura de cada imagen, en UTC (tiempo universal coordinado).",
+        "frequencyMeaning": "frecuencia en MHz (megahercios); 1 MHz equivale a un millón de ciclos por segundo.",
+        "colorTitle": "Color:",
+        "unknownUnit": "valores en la unidad indicada por la fuente: {unit}.",
+        "units": {
+          "wPerM2": "flujo solar en W/m² (vatios por metro cuadrado) de la banda seleccionada.",
+          "index": "índice Mg II, relación sin unidades entre el centro y los bordes de las líneas de magnesio.",
+          "nanotesla": "campo magnético en nT (nanoteslas); 1 nT es una milmillonésima de tesla.",
+          "particles": "partículas por cm², segundo, estereorradián (sr) y kiloelectronvoltio (keV).",
+          "protonUnit": "protones por cm², segundo, estereorradián (sr) y kiloelectronvoltio (keV).",
+          "pfu": "flujo integral; 1 pfu es un protón por cm², segundo y estereorradián (sr).",
+          "ehisUnit": "iones por cm², segundo, estereorradián (sr) y MeV por nucleón (energía).",
+          "relativeIntensity": "intensidad relativa simulada; valores mayores indican más intensidad, sin unidad física definida."
+        }
       },
       "areaLabel": "Área de gráfica: {label}",
       "title": "Gráfica de {label}",

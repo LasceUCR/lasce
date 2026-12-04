@@ -1,50 +1,75 @@
 """The MAG 1-minute archive client, exercised without touching the network.
 
-The file names follow the real GOES-19 archive, where one file holds one day
-and lives in a per-month directory under ``l2/data/magn-l2-avg1m``.
+The keys follow the real GOES-19 S3 archive, where one file holds one day and
+lives under one prefix per month of ``GOES-R/GOES-19/MAG/magn-l2-avg1m``.
 """
 
+from collections.abc import Callable
 from datetime import UTC, date, datetime
-from typing import Any
 
 import httpx
 import pytest
 
-from app.clients import mag
-from app.clients.mag import MagDownloader, MagFile, month_urls, parse_file_name
+from app.clients import mag, s3_archive
+from app.clients.mag import MagDownloader, MagFile, month_prefixes, parse_file_name, parse_object
 
 FILE = "dn_magn-l2-avg1m_g19_d20261014_v2-0-4.nc"
-ROOT = "https://data.ngdc.noaa.gov/platforms/solar-space-observing-satellites/goes/goes19/"
-SEPTEMBER = f"{ROOT}l2/data/magn-l2-avg1m/2026/09/"
-OCTOBER = f"{ROOT}l2/data/magn-l2-avg1m/2026/10/"
+ROOT = "GOES-R/GOES-19/MAG/magn-l2-avg1m/"
+SEPTEMBER = f"{ROOT}2026/09/"
+OCTOBER = f"{ROOT}2026/10/"
+STAMP = "2026-10-15T02:16:07.000Z"
+STAMPED = datetime(2026, 10, 15, 2, 16, 7, tzinfo=UTC)
 
 
 def name(day: date, version: str = "2-0-4", spacecraft: int = 19) -> str:
     return f"dn_magn-l2-avg1m_g{spacecraft}_d{day:%Y%m%d}_v{version}.nc"
 
 
-def listing(*names: str) -> str:
-    links = "".join(f'<a href="{entry}">{entry}</a>' for entry in names)
-    return f'<html><body><a href="?C=M;O=A">sort</a><a href="../">Parent</a>{links}</body></html>'
+def key(day: date, version: str = "2-0-4", spacecraft: int = 19) -> str:
+    return (
+        f"GOES-R/GOES-{spacecraft}/MAG/magn-l2-avg1m/{day:%Y/%m}/{name(day, version, spacecraft)}"
+    )
 
 
-def downloader(handler: Any, spacecraft: int = 19) -> tuple[MagDownloader, list[str]]:
+def listing(*keys: str) -> str:
+    contents = "".join(
+        f"<Contents><Key>{k}</Key><LastModified>{STAMP}</LastModified>"
+        f"<ETag>&quot;e&quot;</ETag><Size>1200000</Size></Contents>"
+        for k in keys
+    )
+    return f"<ListBucketResult>{contents}</ListBucketResult>"
+
+
+def archive(*keys: str) -> tuple[httpx.AsyncClient, list[str]]:
+    """An archive holding ``keys``; the prefixes asked for are recorded."""
+    prefixes: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        prefix = request.url.params["prefix"]
+        prefixes.append(prefix)
+        return httpx.Response(200, text=listing(*(k for k in keys if k.startswith(prefix))))
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler)), prefixes
+
+
+def serving(
+    handler: Callable[[httpx.Request], httpx.Response],
+) -> tuple[httpx.AsyncClient, list[str]]:
     requested: list[str] = []
 
     def recording(request: httpx.Request) -> httpx.Response:
         requested.append(f"{request.method} {request.url}")
-        response: httpx.Response = handler(request)
-        return response
+        return handler(request)
 
-    client = httpx.AsyncClient(transport=httpx.MockTransport(recording))
-    return MagDownloader(client, spacecraft=spacecraft), requested
+    return httpx.AsyncClient(transport=httpx.MockTransport(recording)), requested
 
 
 def test_file_name_gives_the_spacecraft_day_and_version() -> None:
-    file = parse_file_name(FILE, f"{OCTOBER}{FILE}")
+    url = s3_archive.object_url(f"{OCTOBER}{FILE}")
+    file = parse_file_name(FILE, url)
     assert file == MagFile(
         name=FILE,
-        url=f"{OCTOBER}{FILE}",
+        url=url,
         spacecraft=19,
         day=date(2026, 10, 14),
         version=(2, 0, 4),
@@ -67,69 +92,114 @@ def test_anything_that_is_not_a_daily_one_minute_file_is_skipped(candidate: str)
     assert parse_file_name(candidate) is None
 
 
-def test_a_window_crossing_a_month_lists_both_months() -> None:
-    assert month_urls(19, date(2026, 9, 29), date(2026, 10, 2)) == [SEPTEMBER, OCTOBER]
+def test_a_listed_object_carries_its_url_timestamp_and_size() -> None:
+    obj = s3_archive.S3Object(
+        key=f"{OCTOBER}{FILE}", size=1_234_567, last_modified=STAMPED, etag="e"
+    )
+    file = parse_object(obj)
+    assert file is not None
+    assert file.name == FILE
+    assert file.url == f"{s3_archive.BASE_URL}/{OCTOBER}{FILE}"
+    assert file.modified_at == STAMPED
+    assert file.size == 1_234_567
+
+
+def test_a_listed_object_that_is_not_a_daily_file_is_skipped() -> None:
+    obj = s3_archive.S3Object(key=f"{OCTOBER}README.txt", size=1, last_modified=STAMPED, etag="e")
+    assert parse_object(obj) is None
+
+
+def test_a_window_crossing_a_month_names_both_prefixes() -> None:
+    assert month_prefixes(19, date(2026, 9, 29), date(2026, 10, 2)) == [SEPTEMBER, OCTOBER]
 
 
 def test_a_window_crossing_the_year_rolls_the_year_over() -> None:
-    urls = month_urls(18, date(2025, 12, 30), date(2026, 1, 1))
-    assert [url.rsplit("/magn-l2-avg1m/", 1)[1] for url in urls] == ["2025/12/", "2026/01/"]
-    assert urls[0].startswith(f"{ROOT.replace('goes19', 'goes18')}l2/data/")
+    prefixes = month_prefixes(18, date(2025, 12, 30), date(2026, 1, 1))
+    assert prefixes == [
+        "GOES-R/GOES-18/MAG/magn-l2-avg1m/2025/12/",
+        "GOES-R/GOES-18/MAG/magn-l2-avg1m/2026/01/",
+    ]
 
 
 def test_a_backwards_window_is_rejected() -> None:
     with pytest.raises(ValueError, match="start"):
-        month_urls(19, date(2026, 10, 2), date(2026, 10, 1))
+        month_prefixes(19, date(2026, 10, 2), date(2026, 10, 1))
 
 
-async def test_recent_files_span_both_months_keep_the_newest_version_and_the_window() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        url = str(request.url)
-        if url == SEPTEMBER:
-            return httpx.Response(
-                200,
-                text=listing(
-                    name(date(2026, 9, 20)),  # before the window
-                    name(date(2026, 9, 30), "2-0-3"),
-                    name(date(2026, 9, 30), "2-0-4"),
-                    name(date(2026, 9, 30), spacecraft=18),  # another spacecraft
-                    "notes.txt",
-                ),
-            )
-        if url == OCTOBER:
-            return httpx.Response(200, text=listing(name(date(2026, 10, 1))))
-        return httpx.Response(500)
+async def test_a_window_crossing_a_month_lists_exactly_those_two_months() -> None:
+    client, prefixes = archive()
+    async with client:
+        await MagDownloader(client).list_recent(3, today=date(2026, 10, 2))
+    assert prefixes == [SEPTEMBER, OCTOBER]
 
-    client, requested = downloader(handler)
-    files = await client.list_recent(3, today=date(2026, 10, 2))
 
-    assert [(file.day, file.version_label) for file in files] == [
-        (date(2026, 10, 1), "2-0-4"),
-        (date(2026, 9, 30), "2-0-4"),
+async def test_the_newest_version_of_each_day_wins() -> None:
+    day = date(2026, 10, 1)
+    client, _ = archive(key(day, "2-0-3"), key(day, "2-0-4"), key(day, "2-0-2"))
+    async with client:
+        files = await MagDownloader(client).list_recent(3, today=date(2026, 10, 2))
+    assert [file.version_label for file in files] == ["2-0-4"]
+
+
+async def test_days_come_newest_first_across_months() -> None:
+    client, _ = archive(key(date(2026, 9, 30)), key(date(2026, 10, 1)), key(date(2026, 9, 29)))
+    async with client:
+        files = await MagDownloader(client).list_recent(5, today=date(2026, 10, 2))
+    assert [file.day for file in files] == [
+        date(2026, 10, 1),
+        date(2026, 9, 30),
+        date(2026, 9, 29),
     ]
-    assert files[0].url == f"{OCTOBER}{name(date(2026, 10, 1))}"
-    assert requested == [f"GET {SEPTEMBER}", f"GET {OCTOBER}"]
+    assert files[0].url == s3_archive.object_url(key(date(2026, 10, 1)))
+    assert files[0].modified_at == STAMPED
 
 
-async def test_a_month_the_archive_does_not_have_is_empty_not_an_error() -> None:
-    client, _ = downloader(lambda _: httpx.Response(404))
-    assert await client.list_recent(2, today=date(2026, 10, 2)) == []
+async def test_files_outside_the_window_are_left_out() -> None:
+    client, _ = archive(key(date(2026, 9, 20)), key(date(2026, 9, 30)), key(date(2026, 10, 3)))
+    async with client:
+        files = await MagDownloader(client).list_recent(3, today=date(2026, 10, 2))
+    assert [file.day for file in files] == [date(2026, 9, 30)]
+
+
+async def test_other_spacecraft_and_stray_keys_are_ignored() -> None:
+    day = date(2026, 10, 1)
+    client, _ = archive(
+        key(day),
+        key(day, spacecraft=18).replace("GOES-18", "GOES-19"),  # a g18 file filed under GOES-19
+        f"{OCTOBER}notes.txt",
+        f"{OCTOBER}{name(day)}.md5",
+    )
+    async with client:
+        files = await MagDownloader(client).list_recent(3, today=date(2026, 10, 2))
+    assert [(file.spacecraft, file.day) for file in files] == [(19, day)]
+
+
+async def test_an_empty_listing_gives_no_files() -> None:
+    client, _ = archive()
+    async with client:
+        assert await MagDownloader(client).list_recent(2, today=date(2026, 10, 2)) == []
+
+
+async def test_a_failing_listing_raises() -> None:
+    client, _ = serving(lambda _: httpx.Response(500))
+    async with client:
+        with pytest.raises(httpx.HTTPStatusError):
+            await MagDownloader(client).list_recent(2, today=date(2026, 10, 2))
 
 
 async def test_list_day_returns_only_that_day() -> None:
-    def handler(_: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, text=listing(name(date(2026, 10, 13)), name(date(2026, 10, 14))))
-
-    client, requested = downloader(handler)
-    files = await client.list_day(date(2026, 10, 13))
+    client, prefixes = archive(key(date(2026, 10, 13)), key(date(2026, 10, 14)))
+    async with client:
+        files = await MagDownloader(client).list_day(date(2026, 10, 13))
     assert [file.day for file in files] == [date(2026, 10, 13)]
-    assert requested == [f"GET {OCTOBER}"]
+    assert prefixes == [OCTOBER]
 
 
 async def test_the_lookback_must_cover_at_least_one_day() -> None:
-    client, _ = downloader(lambda _: httpx.Response(200))
-    with pytest.raises(ValueError, match="lookback"):
-        await client.list_recent(0)
+    client, _ = archive()
+    async with client:
+        with pytest.raises(ValueError, match="lookback"):
+            await MagDownloader(client).list_recent(0)
 
 
 def test_an_unknown_spacecraft_is_rejected() -> None:
@@ -137,48 +207,39 @@ def test_an_unknown_spacecraft_is_rejected() -> None:
         MagDownloader(httpx.AsyncClient(), spacecraft=15)
 
 
-@pytest.mark.parametrize(
-    ("headers", "expected"),
-    [
-        (
-            {"Last-Modified": "Thu, 15 Oct 2026 04:02:11 GMT"},
-            datetime(2026, 10, 15, 4, 2, 11, tzinfo=UTC),
-        ),
-        ({}, None),
-        ({"Last-Modified": "not a date"}, None),
-    ],
-)
-async def test_modified_at_reads_the_servers_last_modified(
-    headers: dict[str, str], expected: datetime | None
-) -> None:
-    client, requested = downloader(lambda _: httpx.Response(200, headers=headers))
-    file = parse_file_name(FILE, f"{OCTOBER}{FILE}")
+async def test_fetch_returns_the_bytes_of_the_file() -> None:
+    client, requested = serving(lambda _: httpx.Response(200, content=b"netcdf"))
+    file = parse_file_name(FILE, s3_archive.object_url(f"{OCTOBER}{FILE}"))
     assert file is not None
-    assert await client.modified_at(file) == expected
-    assert requested == [f"HEAD {OCTOBER}{FILE}"]
-
-
-async def test_modified_at_raises_for_a_missing_file() -> None:
-    client, _ = downloader(lambda _: httpx.Response(404))
-    file = parse_file_name(FILE, f"{OCTOBER}{FILE}")
-    assert file is not None
-    with pytest.raises(httpx.HTTPStatusError):
-        await client.modified_at(file)
-
-
-async def test_fetch_downloads_the_file() -> None:
-    client, _ = downloader(lambda _: httpx.Response(200, content=b"netcdf"))
-    file = parse_file_name(FILE, f"{OCTOBER}{FILE}")
-    assert file is not None
-    download = await client.fetch(file)
+    async with client:
+        download = await MagDownloader(client).fetch(file)
     assert download.file is file
     assert download.content == b"netcdf"
+    assert requested == [f"GET {file.url}"]
 
 
 async def test_fetch_gives_up_on_an_oversized_file(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mag, "MAX_FILE_BYTES", 4)
-    client, _ = downloader(lambda _: httpx.Response(200, content=b"far too large"))
-    file = parse_file_name(FILE, f"{OCTOBER}{FILE}")
+    client, _ = serving(lambda _: httpx.Response(200, content=b"far too large"))
+    file = parse_file_name(FILE, s3_archive.object_url(f"{OCTOBER}{FILE}"))
     assert file is not None
-    with pytest.raises(ValueError, match="size limit"):
-        await client.fetch(file)
+    async with client:
+        with pytest.raises(ValueError, match="size limit"):
+            await MagDownloader(client).fetch(file)
+
+
+async def test_no_request_is_ever_a_head() -> None:
+    day = date(2026, 10, 1)
+    client, requested = serving(
+        lambda request: (
+            httpx.Response(200, text=listing(key(day)))
+            if "prefix" in request.url.params
+            else httpx.Response(200, content=b"x")
+        )
+    )
+    async with client:
+        downloader = MagDownloader(client)
+        files = await downloader.list_recent(3, today=date(2026, 10, 2))
+        await downloader.fetch(files[0])
+    assert requested
+    assert not [entry for entry in requested if entry.startswith("HEAD")]

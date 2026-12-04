@@ -30,7 +30,6 @@ export const XrayFlare: Story = {
     caption: 'Observaciones de GOES.',
     unit: 'W/m²',
     quantityLabel: 'Flujo',
-    explainSolarFlux: true,
     chartStyle: { scale: 'log', flareClasses: true },
     points: [
       { timestamp: '2026-11-05T08:00:00Z', value: 2.1e-7 },
@@ -52,7 +51,7 @@ export const AcrossUtcMidnight: Story = {
   },
 }
 
-/** EUV irradiance stays linear: the reading guide must not describe a logarithmic axis. */
+/** EUV irradiance stays linear: the caption must not describe a logarithmic axis. */
 export const EuvFlux: Story = {
   args: {
     ...XrayFlare.args,

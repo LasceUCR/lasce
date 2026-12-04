@@ -128,8 +128,11 @@ The `/datos` query form (`ScientificDataExplorer.tsx`) works in UTC.
 
 - **Default and limit of the date.** A GOES query opens on the latest day that already has data
   for its instrument, and later days cannot be picked. NOAA publishes EXIS, MAG, EHIS, SGPS and
-  MPS-HI about a day late, so their latest day is yesterday; SUVI images reach today.
-  The lag is `PUBLICATION_LAG_DAYS` in `app/lib/scientific-data-availability.ts`.
+  MPS-HI about a day late, so their latest day is yesterday; SUVI images reach today, but NOAA publishes each hour about 73
+  minutes after it ends, so the last one to two hours of today are still empty.
+  The lag is `PUBLICATION_LAG_DAYS` in `app/lib/scientific-data-availability.ts`. SEISS is the
+  exception: NOAA copies it to the S3 archive in batches that can lag by weeks, so the latest day
+  the form offers can still be empty.
 - **Ranges across midnight.** An end time before the start time ends on the next day, so 23:00–01:00
   is two hours. Equal times are rejected, and a range never reaches 24 hours. The window is built
   in one place, `getQueryWindow()` in `app/lib/scientific-data-time.ts`, which the data sources use.

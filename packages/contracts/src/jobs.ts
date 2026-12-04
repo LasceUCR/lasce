@@ -38,11 +38,11 @@ export const queryGoesArchivePayload = z.object({
   endTime: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
 })
 
-/** Fetch the most recent SUVI L1b frame for one channel. */
+/** Ingest the newest incomplete hourly SUVI bundle (long-exposure frames) for one channel. */
 export const suviPipelinePayload = z.object({
   channel: z.enum(['Fe093', 'Fe131', 'Fe171', 'Fe195', 'Fe284', 'He303']),
   spacecraft: z.union([z.literal(16), z.literal(17), z.literal(18), z.literal(19)]).default(19),
-  lookbackMinutes: z.number().int().min(1).max(1440).default(10),
+  lookbackHours: z.number().int().min(1).max(48).default(6),
 })
 
 /**
@@ -58,23 +58,25 @@ export const exisPipelinePayload = z.object({
 
 /**
  * Ingest one daily MAG L2 geomagnetic field file (1-minute averages: EPN x/y/z and total) into
- * InfluxDB. Without `date`, the newest day within `lookbackDays` is used.
+ * InfluxDB. Without `date`, the newest day within `lookbackDays` is used. The S3 archive publishes
+ * a day about a day late and re-uploads it a week later, so the default window is 10 days.
  */
 export const magPipelinePayload = z.object({
   spacecraft: z.union([z.literal(16), z.literal(17), z.literal(18), z.literal(19)]).default(19),
-  lookbackDays: z.number().int().min(1).max(31).default(3),
+  lookbackDays: z.number().int().min(1).max(62).default(10),
   date: z.iso.date().optional(),
 })
 
 /**
  * Ingest one daily file of one SEISS product into InfluxDB: EHIS (L1b heavy ion 5-minute fluxes),
  * SGPS (L2 proton 1-minute averages) or MPSH (L2 electron and proton 1-minute averages). Without
- * `date`, the newest day within `lookbackDays` is used.
+ * `date`, the newest day within `lookbackDays` is used. The S3 archive receives SEISS in batches,
+ * sometimes weeks late, so the default window is 45 days.
  */
 export const seissPipelinePayload = z.object({
   product: z.enum(['EHIS', 'SGPS', 'MPSH']),
   spacecraft: z.union([z.literal(16), z.literal(17), z.literal(18), z.literal(19)]).default(19),
-  lookbackDays: z.number().int().min(1).max(31).default(3),
+  lookbackDays: z.number().int().min(1).max(62).default(45),
   date: z.iso.date().optional(),
 })
 

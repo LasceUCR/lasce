@@ -34,10 +34,10 @@
       ]
     },
     "lookbackDays": {
-      "default": 3,
+      "default": 45,
       "type": "integer",
       "minimum": 1,
-      "maximum": 31
+      "maximum": 62
     },
     "date": {
       "type": "string",

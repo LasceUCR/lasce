@@ -216,3 +216,42 @@ async def test_persist_upserts_the_row_and_writes_one_influx_point(
     assert f"channel={fields.channel}" in tags
     written = {pair.split("=")[0] for pair in fields_text.split(",")}
     assert written == set(fields.metrics)
+
+
+class _FakeLatestSession:
+    def __init__(self, value: datetime | None) -> None:
+        self._value = value
+        self.executed: list[Any] = []
+
+    async def execute(self, stmt: Any) -> "_FakeLatestSession":
+        self.executed.append(stmt)
+        return self
+
+    def scalar_one(self) -> datetime | None:
+        return self._value
+
+
+@pytest.mark.parametrize("recorded", [None, datetime(2026, 12, 2, 17, 55, tzinfo=UTC)])
+async def test_latest_published_returns_the_newest_frame_with_a_preview(
+    monkeypatch: pytest.MonkeyPatch, recorded: datetime | None
+) -> None:
+    session = _FakeLatestSession(recorded)
+
+    @asynccontextmanager
+    async def fake_session_scope() -> AsyncIterator[_FakeLatestSession]:
+        yield session
+
+    monkeypatch.setattr(process_headers, "session_scope", fake_session_scope)
+
+    latest = await ProcessHeaders.latest_published(
+        "G19",
+        "Fe131",
+        datetime(2026, 12, 2, 17, tzinfo=UTC),
+        datetime(2026, 12, 2, 18, tzinfo=UTC),
+    )
+
+    assert latest == recorded
+    [stmt] = session.executed
+    sql = str(stmt)
+    assert "max(solar.suvi_frames.observed_at)" in sql or "max(suvi_frames.observed_at)" in sql
+    assert "preview_file IS NOT NULL" in sql

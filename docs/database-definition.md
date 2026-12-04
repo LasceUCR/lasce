@@ -435,7 +435,7 @@ measurement.
 | `satellite`     | `String`    | `text`             | not null; FITS `TELESCOP`, e.g. `"G19"`                                                                                                                                 |
 | `channel`       | `String`    | `text`             | not null; archive channel token, e.g. `"Fe093"` — from the file name, not the header                                                                                    |
 | `file_name`     | `String`    | `text`             | `UNIQUE`, not null                                                                                                                                                      |
-| `source_url`    | `String`    | `text`             | not null                                                                                                                                                                |
+| `source_url`    | `String`    | `text`             | not null; `<bundle URL>#<member name>`, the hourly S3 bundle plus the frame inside it                                                                                   |
 | `exposure_time` | `Float?`    | `double precision` | nullable; FITS `EXPTIME`, seconds                                                                                                                                       |
 | `sun_center_x`  | `Float?`    | `double precision` | nullable; FITS `CRPIX1`                                                                                                                                                 |
 | `sun_center_y`  | `Float?`    | `double precision` | nullable; FITS `CRPIX2`                                                                                                                                                 |
@@ -534,6 +534,9 @@ fields `value`, `valid`), not here. Differences:
 - `satellite` comes from the NetCDF `platform` attribute, upper-cased (`"g19"` → `"G19"`); the L2
   files have no `platform_ID`.
 - `product` is always `"GEOF"`.
+- `source_url` is the S3 object URL and `source_modified_at` the S3 `LastModified` from the
+  listing. A different value re-ingests, which catches the archive's re-upload of each day a week
+  later.
 - `version` looks like `"2-0-4"`, and `point_count` like
   `{"EPN-x": 1440, "EPN-y": 1440, "EPN-z": 1440, "total": 1440}`.
 
@@ -548,6 +551,8 @@ InfluxDB measurement (`ehis_flux`, `sgps_flux`, `mpsh_flux`; tags `satellite`, `
 - `satellite` is `"G19"`, from the NetCDF `platform_ID` attribute (EHIS) or the upper-cased
   `platform` attribute (SGPS, MPSH).
 - `product` is `"EHIS"`, `"SGPS"` or `"MPSH"`.
+- `source_url` is the S3 object URL and `source_modified_at` the S3 `LastModified` from the
+  listing; a different value re-ingests.
 - `version` looks like `"0-0-2"` (EHIS) or `"3-0-3"` (SGPS), and `point_count` has one entry per
   channel: 25 for EHIS, like `{"H:E1": 288, …, "ClNi:E5": 0}`, and 28 for SGPS, like
   `{"minus:P1": 1438, …, "plus:P11": 1438}`.
@@ -1060,8 +1065,8 @@ publications and seed news carry an English translation, so they read as complet
 legacy.
 
 `apps/worker/app/services/process_headers.py`'s `ProcessHeaders.persist()` is the only writer of
-`solar.suvi_frames`, called from the `suvi-pipeline` processor after a frame is downloaded and
-decoded. Nothing in `apps/web` reads it yet.
+`solar.suvi_frames`, called from the `suvi-pipeline` processor, once per long-exposure frame of an hourly bundle,
+after it is decoded. Nothing in `apps/web` reads it yet.
 `apps/worker/app/services/exis_readings.py`'s `ExisReadings.persist()` is the only writer of
 `solar.exis_files`, and `ExisReadings.ingested_modified_at()` its only reader; both are called
 from the `exis-pipeline` processor. Nothing in `apps/web` reads it yet.

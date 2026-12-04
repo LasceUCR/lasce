@@ -5,28 +5,74 @@ of :func:`parse_file_name` is that the archive's own spelling decides what a
 frame is.
 """
 
-from datetime import UTC, datetime, timedelta
+import io
+import tarfile
+from datetime import UTC, date, datetime, timedelta
+from unittest.mock import patch
 
 import httpx
 import pytest
 
+from app.clients import s3_archive
 from app.clients.suvi import (
+    MAX_FILE_BYTES,
+    SuviBundle,
     SuviChannel,
     SuviDownloader,
-    day_urls,
+    day_prefix,
+    day_prefixes,
+    extract_long_frames,
+    parse_bundle_key,
     parse_file_name,
-    parse_listing,
 )
 
 LONG = "OR_SUVI-L1b-Fe093_G19_s20262610242071_e20262610242081_c20262610242247.fits.gz"
 SHORT = "OR_SUVI-L1b-Fe093_G19_s20262610242508_e20262610242508_c20262610243076.fits.gz"
 HELIUM = "OR_SUVI-L1b-He303_G19_s20262590000407_e20262590000417_c20262590000579.fits.gz"
 OLD = "OR_SUVI-L1b-Fe093_G19_s20262610200071_e20262610200081_c20262610200247.fits.gz"
-DIRECTORY = (
-    "https://data.ngdc.noaa.gov/platforms/solar-space-observing-satellites/goes/goes19/l1b/"
-    "suvi-l1b-fe094/2026/09/18/"
-)
-NOW = datetime(2026, 9, 18, 2, 45, tzinfo=UTC)
+DIRECTORY = "https://archive.example/frames/"
+NOW = datetime(2026, 12, 2, 18, 20, tzinfo=UTC)
+PREFIX = "GOES-R/GOES-19/SUVI/OR_SUVI-L1b-Fe131/"
+
+
+def bundle_key(
+    hour: int, day: int = 2, channel: str = "Fe131", spacecraft: int = 19, version: str = "0-0-0"
+) -> str:
+    doy = 335 + day - 1
+    return (
+        f"GOES-R/GOES-{spacecraft}/SUVI/OR_SUVI-L1b-{channel}/2026/12/{day:02d}/"
+        f"OR_SUVI-L1b-{channel}_G{spacecraft}_s2026{doy}T{hour:02d}00000"
+        f"_e2026{doy}T{hour + 1:02d}00000_v{version}.tar.gz"
+    )
+
+
+def member_name(
+    minute: int, long: bool = True, channel: str = "Fe131", spacecraft: int = 19
+) -> str:
+    start = f"2026336{18:02d}{minute:02d}314"
+    end = f"2026336{18:02d}{minute:02d}{'324' if long else '314'}"
+    return f"OR_SUVI-L1b-{channel}_G{spacecraft}_s{start}_e{end}_c{end}.fits.gz"
+
+
+def make_tar(members: dict[str, bytes], directories: tuple[str, ...] = ()) -> io.BytesIO:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        for name in directories:
+            info = tarfile.TarInfo(name)
+            info.type = tarfile.DIRTYPE
+            tar.addfile(info)
+        for name, content in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            tar.addfile(info, io.BytesIO(content))
+    buffer.seek(0)
+    return buffer
+
+
+def bundle_of(key: str | None = None) -> SuviBundle:
+    parsed = parse_bundle_key(key or bundle_key(18))
+    assert parsed is not None
+    return parsed
 
 
 def test_file_name_gives_the_observation_time_to_the_tenth_of_a_second() -> None:
@@ -66,148 +112,214 @@ def test_a_parsed_frame_remembers_the_url_it_was_found_at() -> None:
     assert file.url == DIRECTORY + LONG
 
 
-def test_listing_keeps_only_frames_directly_inside_the_directory() -> None:
-    html = f"""
-    <html><body>
-    <a href="?C=N;O=D">Name</a>
-    <a href="/platforms/">Parent Directory</a>
-    <a href="{LONG}">{LONG}</a>
-    <a href="{SHORT}">{SHORT}</a>
-    <a href="nested/{LONG}">nested</a>
-    <a href="../2026/09/17/{LONG}">yesterday</a>
-    <a href="README.txt">README.txt</a>
-    </body></html>
-    """
-    assert parse_listing(html, DIRECTORY) == [DIRECTORY + LONG, DIRECTORY + SHORT]
+def test_a_bundle_key_gives_channel_spacecraft_hour_and_version() -> None:
+    bundle = parse_bundle_key(bundle_key(18, version="1-2-3"))
+    assert bundle is not None
+    assert bundle.channel is SuviChannel.FE131
+    assert bundle.spacecraft == 19
+    assert bundle.start == datetime(2026, 12, 2, 18, tzinfo=UTC)
+    assert bundle.end == datetime(2026, 12, 2, 19, tzinfo=UTC)
+    assert bundle.version == (1, 2, 3)
+    assert bundle.name.endswith(".tar.gz")
+    assert bundle.url == s3_archive.object_url(bundle.key)
 
 
-def test_a_listing_with_no_frames_yields_nothing() -> None:
-    assert parse_listing("<html><body>empty</body></html>", DIRECTORY) == []
+@pytest.mark.parametrize(
+    "key",
+    [
+        PREFIX + "2026/12/02/",
+        bundle_key(18).replace(".tar.gz", ".zip"),
+        bundle_key(18, channel="Fe999"),
+        bundle_key(18).replace("e2026336T1900000", "e2026336T1700000"),
+        bundle_key(18).replace("s2026336T1800000", "s2026999T1800000"),
+    ],
+)
+def test_keys_that_are_not_bundles_are_skipped(key: str) -> None:
+    assert parse_bundle_key(key) is None
+
+
+def test_a_day_prefix_is_the_channel_directory_for_that_day() -> None:
+    assert day_prefix(SuviChannel.FE131, 19, date(2026, 12, 2)) == PREFIX + "2026/12/02/"
 
 
 def test_a_window_crossing_midnight_lists_both_days() -> None:
-    end = datetime(2026, 9, 18, 0, 5, tzinfo=UTC)
-    assert day_urls(SuviChannel.FE093, 19, end - timedelta(minutes=10), end) == [
-        DIRECTORY.replace("/2026/09/18/", "/2026/09/17/"),
-        DIRECTORY,
-    ]
-
-
-def test_channels_whose_directory_differs_from_their_name_are_mapped() -> None:
-    moment = datetime(2026, 9, 18, 12, tzinfo=UTC)
-    assert day_urls(SuviChannel.FE093, 19, moment, moment)[0].endswith(
-        "/suvi-l1b-fe094/2026/09/18/"
+    prefixes = day_prefixes(
+        SuviChannel.FE131,
+        19,
+        datetime(2026, 12, 1, 23, tzinfo=UTC),
+        datetime(2026, 12, 2, 1, tzinfo=UTC),
     )
-    assert day_urls(SuviChannel.HE303, 19, moment, moment)[0].endswith(
-        "/suvi-l1b-he304/2026/09/18/"
-    )
-    assert day_urls(SuviChannel.FE171, 16, moment, moment)[0].endswith(
-        "/goes16/l1b/suvi-l1b-fe171/2026/09/18/"
-    )
+    assert prefixes == [PREFIX + "2026/12/01/", PREFIX + "2026/12/02/"]
 
 
 def test_a_window_that_runs_backwards_is_rejected() -> None:
-    moment = datetime(2026, 9, 18, 12, tzinfo=UTC)
-    with pytest.raises(ValueError, match="start of the window"):
-        day_urls(SuviChannel.FE093, 19, moment, moment - timedelta(minutes=1))
-
-
-def archive(*names: str) -> tuple[httpx.AsyncClient, list[str]]:
-    """A client serving one directory listing, recording every URL requested."""
-    requested: list[str] = []
-    listing = "".join(f'<a href="{name}">{name}</a>' for name in names)
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        url = str(request.url)
-        requested.append(url)
-        if url.endswith("/"):
-            return httpx.Response(200, text=f"<html><body>{listing}</body></html>")
-        if url.endswith(".fits.gz"):
-            return httpx.Response(200, content=b"fits-bytes")
-        return httpx.Response(404)
-
-    return httpx.AsyncClient(transport=httpx.MockTransport(handler)), requested
+    with pytest.raises(ValueError, match="must not follow"):
+        day_prefixes(SuviChannel.FE131, 19, NOW, NOW - timedelta(hours=1))
 
 
 def test_a_spacecraft_that_is_not_a_goes_satellite_is_rejected() -> None:
-    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(404)))
     with pytest.raises(ValueError, match="Invalid GOES spacecraft"):
-        SuviDownloader(client, spacecraft=15)
+        SuviDownloader(httpx.AsyncClient(), spacecraft=20)
 
 
-async def test_listing_is_newest_first_and_excludes_frames_before_the_window() -> None:
-    client, _ = archive(LONG, SHORT, OLD)
-    async with client:
-        files = await SuviDownloader(client).list_recent(
-            SuviChannel.FE093, timedelta(minutes=10), exposure="both", now=NOW
-        )
-    # OLD was observed at 02:00, outside a ten minute window ending at 02:45.
-    assert [file.name for file in files] == [SHORT, LONG]
+def listing(*keys: str) -> str:
+    contents = "".join(
+        f"<Contents><Key>{key}</Key><LastModified>2026-12-02T01:00:00.000Z</LastModified>"
+        f"<ETag>&quot;e&quot;</ETag><Size>1</Size></Contents>"
+        for key in keys
+    )
+    return f"<ListBucketResult>{contents}</ListBucketResult>"
 
 
-async def test_only_the_requested_exposure_is_returned() -> None:
-    client, _ = archive(LONG, SHORT)
-    async with client:
-        downloader = SuviDownloader(client)
-        long_files = await downloader.list_recent(SuviChannel.FE093, now=NOW)
-        short_files = await downloader.list_recent(SuviChannel.FE093, exposure="short", now=NOW)
-    assert [file.name for file in long_files] == [LONG]
-    assert [file.name for file in short_files] == [SHORT]
+def archive(*keys: str) -> tuple[httpx.AsyncClient, list[str]]:
+    """An archive holding ``keys``; the prefixes asked for are recorded."""
+    prefixes: list[str] = []
 
-
-async def test_another_channel_in_the_same_listing_is_ignored() -> None:
-    client, _ = archive(LONG, HELIUM)
-    async with client:
-        files = await SuviDownloader(client).list_recent(
-            SuviChannel.FE093, exposure="both", now=NOW
-        )
-    assert [file.name for file in files] == [LONG]
-
-
-async def test_download_fetches_only_the_newest_frame_by_default() -> None:
-    client, requested = archive(LONG, SHORT)
-    async with client:
-        downloads = await SuviDownloader(client).download(
-            SuviChannel.FE093, exposure="both", now=NOW
-        )
-    assert [download.file.name for download in downloads] == [SHORT]
-    assert downloads[0].content == b"fits-bytes"
-    assert [url for url in requested if url.endswith(".fits.gz")] == [DIRECTORY + SHORT]
-
-
-async def test_an_empty_window_downloads_nothing() -> None:
-    client, requested = archive(OLD)
-    async with client:
-        assert await SuviDownloader(client).download(SuviChannel.FE093, now=NOW) == []
-    assert not [url for url in requested if url.endswith(".fits.gz")]
-
-
-async def test_a_day_the_archive_does_not_have_is_skipped() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("/09/17/"):
-            return httpx.Response(404)
-        return httpx.Response(200, text=f'<a href="{LONG}">{LONG}</a>')
+        prefix = request.url.params["prefix"]
+        prefixes.append(prefix)
+        return httpx.Response(200, text=listing(*(k for k in keys if k.startswith(prefix))))
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler)), prefixes
+
+
+async def test_bundles_are_newest_first_and_exclude_hours_before_the_window() -> None:
+    client, _ = archive(bundle_key(10), bundle_key(14), bundle_key(16), bundle_key(17))
+    async with client:
+        bundles = await SuviDownloader(client).list_bundles(
+            SuviChannel.FE131, timedelta(hours=3), NOW
+        )
+    # The window is 15:20-18:20: the 14:00 bundle ends at 15:00, before it opens.
+    assert [bundle.start.hour for bundle in bundles] == [17, 16]
+
+
+async def test_a_bundle_still_overlapping_the_window_start_is_included() -> None:
+    client, _ = archive(bundle_key(15))
+    async with client:
+        bundles = await SuviDownloader(client).list_bundles(
+            SuviChannel.FE131, timedelta(hours=3), NOW
+        )
+    assert [bundle.start.hour for bundle in bundles] == [15]
+
+
+async def test_only_the_highest_version_of_an_hour_is_returned() -> None:
+    client, _ = archive(
+        bundle_key(17), bundle_key(17, version="0-1-0"), bundle_key(17, version="0-0-9")
+    )
+    async with client:
+        [bundle] = await SuviDownloader(client).list_bundles(
+            SuviChannel.FE131, timedelta(hours=3), NOW
+        )
+    assert bundle.version == (0, 1, 0)
+
+
+async def test_other_channels_and_spacecraft_in_the_listing_are_ignored() -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            text=listing(
+                bundle_key(17, channel="Fe171"),
+                bundle_key(17, spacecraft=18),
+                PREFIX + "2026/12/02/notes.txt",
+                bundle_key(17),
+            ),
+        )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        files = await SuviDownloader(client).list_recent(
-            SuviChannel.FE093, timedelta(hours=6), now=datetime(2026, 9, 18, 3, tzinfo=UTC)
+        bundles = await SuviDownloader(client).list_bundles(
+            SuviChannel.FE131, timedelta(hours=3), NOW
         )
-    assert [file.name for file in files] == [LONG]
+    assert [bundle.channel for bundle in bundles] == [SuviChannel.FE131]
+    assert [bundle.spacecraft for bundle in bundles] == [19]
 
 
-async def test_an_archive_error_that_is_not_a_missing_day_fails_the_job() -> None:
-    async with httpx.AsyncClient(
-        transport=httpx.MockTransport(lambda _: httpx.Response(503))
-    ) as client:
-        with pytest.raises(httpx.HTTPStatusError):
-            await SuviDownloader(client).list_recent(SuviChannel.FE093, now=NOW)
-
-
-async def test_a_lookback_or_limit_that_selects_nothing_is_rejected() -> None:
-    client, _ = archive(LONG)
+async def test_an_empty_archive_lists_nothing() -> None:
+    client, _ = archive()
     async with client:
-        downloader = SuviDownloader(client)
-        with pytest.raises(ValueError, match="positive duration"):
-            await downloader.list_recent(SuviChannel.FE093, timedelta(0), now=NOW)
-        with pytest.raises(ValueError, match="at least one file"):
-            await downloader.download(SuviChannel.FE093, limit=0, now=NOW)
+        assert await SuviDownloader(client).list_bundles(SuviChannel.FE131, now=NOW) == []
+
+
+async def test_a_window_crossing_midnight_asks_for_both_days() -> None:
+    client, prefixes = archive()
+    async with client:
+        await SuviDownloader(client).list_bundles(
+            SuviChannel.FE131, timedelta(hours=6), datetime(2026, 12, 2, 2, tzinfo=UTC)
+        )
+    assert prefixes == [PREFIX + "2026/12/01/", PREFIX + "2026/12/02/"]
+
+
+async def test_a_listing_error_fails_the_job() -> None:
+    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(500)))
+    async with client:
+        with pytest.raises(httpx.HTTPStatusError):
+            await SuviDownloader(client).list_bundles(SuviChannel.FE131, now=NOW)
+
+
+async def test_a_lookback_that_selects_nothing_is_rejected() -> None:
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(ValueError, match="positive"):
+            await SuviDownloader(client).list_bundles(SuviChannel.FE131, timedelta(0), NOW)
+
+
+def test_only_long_frames_of_the_bundles_channel_are_extracted_oldest_first() -> None:
+    bundle = bundle_of()
+    tar = make_tar(
+        {
+            member_name(30): b"second",
+            member_name(10): b"first",
+            member_name(11, long=False): b"short",
+            member_name(12, channel="Fe171"): b"other channel",
+            member_name(13, spacecraft=18): b"other spacecraft",
+            "README.txt": b"junk",
+        },
+        directories=("nested/",),
+    )
+    frames = extract_long_frames(tar, bundle)
+    assert [frame.content for frame in frames] == [b"first", b"second"]
+    assert frames[0].file.name == member_name(10)
+    assert frames[0].file.url == f"{bundle.url}#{member_name(10)}"
+
+
+def test_a_member_over_the_size_cap_is_skipped() -> None:
+    bundle = bundle_of()
+    tar = make_tar({member_name(10): b"x" * (MAX_FILE_BYTES + 1), member_name(20): b"ok"})
+    assert [frame.content for frame in extract_long_frames(tar, bundle)] == [b"ok"]
+
+
+def test_members_are_never_extracted_to_disk() -> None:
+    tar = make_tar({member_name(10): b"x"})
+    with (
+        patch.object(tarfile.TarFile, "extract") as extract,
+        patch.object(tarfile.TarFile, "extractall") as extractall,
+    ):
+        extract_long_frames(tar, bundle_of())
+    extract.assert_not_called()
+    extractall.assert_not_called()
+
+
+def test_a_truncated_bundle_is_reported_as_corrupt() -> None:
+    data = make_tar({member_name(10): b"x" * 4096}).getvalue()
+    with pytest.raises(ValueError, match="Corrupt SUVI bundle"):
+        extract_long_frames(io.BytesIO(data[: len(data) // 2]), bundle_of())
+
+
+def test_bytes_that_are_not_an_archive_are_reported_as_corrupt() -> None:
+    with pytest.raises(ValueError, match="Corrupt SUVI bundle"):
+        extract_long_frames(io.BytesIO(b"definitely not gzip"), bundle_of())
+
+
+async def test_download_bundle_streams_it_into_the_file() -> None:
+    bundle = bundle_of()
+    requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        return httpx.Response(200, content=b"bundle bytes")
+
+    buffer = io.BytesIO()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        size = await SuviDownloader(client).download_bundle(bundle, buffer)
+
+    assert size == len(b"bundle bytes")
+    assert buffer.read() == b"bundle bytes"
+    assert requested == [bundle.url]

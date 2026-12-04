@@ -45,6 +45,23 @@ for (const locale of ['es', 'en'] as const) {
             ? 'Intervalo: 31 dic 2025, 23:45:00 – 1 ene 2026, 00:15:00 UTC'
             : 'Interval: Dec 31, 2025, 23:45:00 – Jan 1, 2026, 00:15:00 UTC',
         )
+        const guide = page.getByRole('note', {
+          name: locale === 'es' ? 'Cómo leer esta gráfica' : 'How to read this chart',
+        })
+        await expect(guide).toBeVisible()
+        const { guideBox, summaryBox } = await guide.evaluate((element) => {
+          const bounds = (target: Element) => {
+            const { x, width, height } = target.getBoundingClientRect()
+            return { x, width, height }
+          }
+          return {
+            guideBox: bounds(element),
+            summaryBox: bounds(element.closest('section')!.querySelector('.data-summary')!),
+          }
+        })
+        expect(guideBox.x).toBeCloseTo(summaryBox.x, 0)
+        expect(guideBox.width).toBeCloseTo(summaryBox.width, 0)
+        expect(guideBox.height).toBeLessThan(width > 1000 ? 125 : 230)
 
         // Measure together: the results panel can still be scrolling into view.
         const { chartBox, axisBox, intervalBox, tickBoxes } = await chart.evaluate((svg) => {
@@ -79,12 +96,9 @@ for (const locale of ['es', 'en'] as const) {
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
           true,
         )
-        await chart
-          .locator('..')
-          .locator('..')
-          .screenshot({
-            path: testInfo.outputPath(`exis-${locale}-${width}.png`),
-          })
+        await guide.locator('..').screenshot({
+          path: testInfo.outputPath(`exis-${locale}-${width}.png`),
+        })
 
         await page
           .getByLabel(locale === 'es' ? 'Fecha' : 'Date', { exact: true })

@@ -26,64 +26,68 @@ export interface Schedule<K extends JobName = JobName> {
  * Switching between the two does not touch a single processor.
  */
 export const schedules: Schedule[] = [
+  // NOAA publishes one SUVI bundle per channel per hour, about 73 minutes after the hour ends, so
+  // nothing exists before :13. Each channel runs twice an hour (a retry for a bundle that was still
+  // incomplete), two minutes apart from the next, and avoids the minutes the other pipelines use
+  // (20, 25, 35, 40, 45).
   {
     id: 'suvi-pipeline-fe093',
     name: 'suvi-pipeline',
-    cron: '*/1 * * * *',
+    cron: '16,46 * * * *',
     data: {
       channel: 'Fe093',
       spacecraft: 19,
-      lookbackMinutes: 30,
+      lookbackHours: 6,
     },
   },
   {
     id: 'suvi-pipeline-fe131',
     name: 'suvi-pipeline',
-    cron: '*/1 * * * *',
+    cron: '18,48 * * * *',
     data: {
       channel: 'Fe131',
       spacecraft: 19,
-      lookbackMinutes: 30,
+      lookbackHours: 6,
     },
   },
   {
     id: 'suvi-pipeline-fe171',
     name: 'suvi-pipeline',
-    cron: '*/1 * * * *',
+    cron: '21,51 * * * *',
     data: {
       channel: 'Fe171',
       spacecraft: 19,
-      lookbackMinutes: 30,
+      lookbackHours: 6,
     },
   },
   {
     id: 'suvi-pipeline-fe195',
     name: 'suvi-pipeline',
-    cron: '*/1 * * * *',
+    cron: '23,53 * * * *',
     data: {
       channel: 'Fe195',
       spacecraft: 19,
-      lookbackMinutes: 30,
+      lookbackHours: 6,
     },
   },
   {
     id: 'suvi-pipeline-fe284',
     name: 'suvi-pipeline',
-    cron: '*/1 * * * *',
+    cron: '27,57 * * * *',
     data: {
       channel: 'Fe284',
       spacecraft: 19,
-      lookbackMinutes: 30,
+      lookbackHours: 6,
     },
   },
   {
     id: 'suvi-pipeline-he303',
     name: 'suvi-pipeline',
-    cron: '*/1 * * * *',
+    cron: '29,59 * * * *',
     data: {
       channel: 'He303',
       spacecraft: 19,
-      lookbackMinutes: 30,
+      lookbackHours: 6,
     },
   },
   // NOAA publishes EXIS one file per day, around 04:20 UTC the next morning, and sometimes
@@ -109,20 +113,22 @@ export const schedules: Schedule[] = [
       lookbackDays: 3,
     },
   },
-  // NOAA publishes the MAG 1-minute file once per day, around 04:00 UTC the next morning, and
-  // sometimes republishes a day. Hourly, five minutes after EXIS so the two do not share a minute.
+  // The S3 archive receives each MAG day around 02:16 UTC the next morning and re-uploads it
+  // under the same name a week later (~03:35 UTC), so the window is 10 days. Hourly, five minutes
+  // after EXIS so the two do not share a minute. An idle run is one or two listings, no HEAD.
   {
     id: 'mag-pipeline-geof',
     name: 'mag-pipeline',
     cron: '25 * * * *',
     data: {
       spacecraft: 19,
-      lookbackDays: 3,
+      lookbackDays: 10,
     },
   },
-  // NOAA publishes each SEISS daily file around 04:30 UTC the next morning, and sometimes
-  // republishes a day. One entry per product, so a failed run of one never holds up another, each
-  // hourly on its own minute after MAG so the daily pipelines do not share a minute.
+  // SEISS is copied to the S3 archive in irregular batches, sometimes over a month late (all of
+  // November arrived on 2 December), so the window is 45 days. One entry per product, so a failed
+  // run of one never holds up another, each hourly on its own minute after MAG so the daily
+  // pipelines do not share a minute.
   {
     id: 'seiss-pipeline-ehis',
     name: 'seiss-pipeline',
@@ -130,7 +136,7 @@ export const schedules: Schedule[] = [
     data: {
       product: 'EHIS',
       spacecraft: 19,
-      lookbackDays: 3,
+      lookbackDays: 45,
     },
   },
   {
@@ -140,7 +146,7 @@ export const schedules: Schedule[] = [
     data: {
       product: 'SGPS',
       spacecraft: 19,
-      lookbackDays: 3,
+      lookbackDays: 45,
     },
   },
   {
@@ -150,7 +156,7 @@ export const schedules: Schedule[] = [
     data: {
       product: 'MPSH',
       spacecraft: 19,
-      lookbackDays: 3,
+      lookbackDays: 45,
     },
   },
 ]
